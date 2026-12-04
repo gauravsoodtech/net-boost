@@ -107,7 +107,7 @@ def _write_reg(subkey: str, value_name: str, value: int) -> None:
         raise
 
 
-def _delete_reg(subkey: str, value_name: str) -> None:
+def _delete_reg(subkey: str, value_name: str) -> bool:
     """Delete *value_name* from HKLM\\*subkey*, ignoring absence."""
     try:
         with winreg.OpenKey(
@@ -118,10 +118,12 @@ def _delete_reg(subkey: str, value_name: str) -> None:
         ) as key:
             winreg.DeleteValue(key, value_name)
         logger.info("wifi_optimizer: deleted HKLM\\%s\\%s", subkey, value_name)
+        return True
     except FileNotFoundError:
-        pass
+        return True
     except OSError as exc:
         logger.warning("wifi_optimizer: cannot delete HKLM\\%s\\%s: %s", subkey, value_name, exc)
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -296,7 +298,7 @@ def apply(settings: dict) -> dict:
     return backup
 
 
-def restore(backup: dict) -> None:
+def restore(backup: dict) -> bool:
     """
     Restore Wi-Fi registry values from *backup* (as returned by :func:`apply`).
 
@@ -308,20 +310,26 @@ def restore(backup: dict) -> None:
         adapter_key = get_wifi_adapter_key()
     if adapter_key is None:
         logger.warning("wifi_optimizer: restore() skipped — no adapter key.")
-        return
+        return False
 
+    ok = True
     for value_name, original in backup.items():
         if value_name.startswith("_"):
             continue
         if original is None:
-            _delete_reg(adapter_key, value_name)
+            if _delete_reg(adapter_key, value_name) is False:
+                ok = False
         else:
             try:
                 _write_reg(adapter_key, value_name, int(original))
-            except (OSError, TypeError, ValueError):
-                pass
+            except (OSError, TypeError, ValueError) as exc:
+                ok = False
+                logger.warning(
+                    "wifi_optimizer: restore failed for %s: %s", value_name, exc
+                )
 
-    logger.info("wifi_optimizer: registry values restored.")
+    logger.info("wifi_optimizer: registry restore complete (ok=%s).", ok)
+    return ok
 
 
 def restart_adapter(driver_desc: str | None = None) -> dict:
@@ -433,8 +441,8 @@ class WifiOptimizer:
     def apply(self, settings: dict) -> dict:
         return apply(settings)
 
-    def restore(self, backup: dict) -> None:
-        restore(backup)
+    def restore(self, backup: dict) -> bool:
+        return restore(backup)
 
     def restart_adapter(self, driver_desc: str | None = None) -> dict:
         return restart_adapter(driver_desc)

@@ -100,22 +100,25 @@ def apply_dscp_policy(
         return False
 
 
-def remove_dscp_policy(policy_name: str) -> None:
+def remove_dscp_policy(policy_name: str) -> bool:
     """
     Delete the QoS DSCP policy registry key for *policy_name*.
 
-    Silently ignores absence.
+    Absence is already-clean success.  Other registry errors return ``False``
+    so callers never discard their recovery handle after a failed deletion.
     """
     subkey = f"{DSCP_POLICY_BASE}\\{policy_name}"
     try:
         winreg.DeleteKey(winreg.HKEY_LOCAL_MACHINE, subkey)
         logger.info("bandwidth_manager: DSCP policy '%s' removed.", policy_name)
+        return True
     except FileNotFoundError:
-        pass
+        return True
     except OSError as exc:
         logger.warning(
             "bandwidth_manager: could not remove DSCP policy '%s': %s", policy_name, exc
         )
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -232,14 +235,16 @@ def apply(game_path: str, game_pid: int, settings: dict) -> dict:
     return backup
 
 
-def restore(backup: dict) -> None:
+def restore(backup: dict) -> bool:
     """
     Restore state from *backup* (as returned by :func:`apply`).
 
     Removes DSCP policies and restores the process priority.
     """
+    ok = True
     for policy_name in backup.get("dscp_policies", []):
-        remove_dscp_policy(policy_name)
+        if not remove_dscp_policy(policy_name):
+            ok = False
 
     pid      = backup.get("pid")
     prev_pri = backup.get("prev_priority")
@@ -247,11 +252,13 @@ def restore(backup: dict) -> None:
         try:
             set_process_priority(pid, prev_pri)
         except Exception as exc:
+            ok = False
             logger.warning(
                 "bandwidth_manager: could not restore priority for PID %d: %s", pid, exc
             )
 
-    logger.info("bandwidth_manager: restore() complete.")
+    logger.info("bandwidth_manager: restore() complete (ok=%s).", ok)
+    return ok
 
 
 # ---------------------------------------------------------------------------
@@ -278,14 +285,14 @@ def _sanitise_name(path: str) -> str:
 # Compat shim — called by state_guard.restore_all
 # ---------------------------------------------------------------------------
 
-def remove_policy(policy_name: str) -> None:
+def remove_policy(policy_name: str) -> bool:
     """
     Alias for :func:`remove_dscp_policy`.
 
     Called by :mod:`core.state_guard` when replaying a crash-recovery sequence
     from the persisted QoS policy list.
     """
-    remove_dscp_policy(policy_name)
+    return remove_dscp_policy(policy_name)
 
 
 # ---------------------------------------------------------------------------
@@ -298,8 +305,8 @@ class BandwidthManager:
     def apply_dscp_policy(self, policy_name: str, app_path: str, dscp_value: int = 46) -> bool:
         return apply_dscp_policy(policy_name, app_path, dscp_value)
 
-    def remove_dscp_policy(self, policy_name: str) -> None:
-        remove_dscp_policy(policy_name)
+    def remove_dscp_policy(self, policy_name: str) -> bool:
+        return remove_dscp_policy(policy_name)
 
     def set_process_priority(self, pid: int, priority_class: int) -> None:
         set_process_priority(pid, priority_class)
@@ -313,8 +320,8 @@ class BandwidthManager:
     def apply(self, game_path: str, game_pid: int, settings: dict) -> dict:
         return apply(game_path, game_pid, settings)
 
-    def restore(self, backup: dict) -> None:
-        restore(backup)
+    def restore(self, backup: dict) -> bool:
+        return restore(backup)
 
-    def remove_policy(self, policy_name: str) -> None:
-        remove_dscp_policy(policy_name)
+    def remove_policy(self, policy_name: str) -> bool:
+        return remove_dscp_policy(policy_name)

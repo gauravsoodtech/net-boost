@@ -197,6 +197,7 @@ def test_game_exited_stops_pending_reapply(window):
     # Populate state as if a window is mid-flight.
     window._pcore_reapply_pid = 4242
     window._pcore_reapply_remaining = 3
+    window._current_game = "cs2.exe"
     # on_game_exited touches other UI surfaces — stub them.
     window.tab_dashboard = MagicMock()
     window.tab_route = MagicMock()

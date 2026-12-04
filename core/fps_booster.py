@@ -261,16 +261,18 @@ def _read_hkcu(subkey: str, value_name: str):
         return None
 
 
-def _delete_hkcu(subkey: str, value_name: str) -> None:
+def _delete_hkcu(subkey: str, value_name: str) -> bool:
     try:
         with winreg.OpenKey(
             winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE
         ) as key:
             winreg.DeleteValue(key, value_name)
+        return True
     except FileNotFoundError:
-        pass
+        return True
     except OSError as exc:
         logger.warning("fps_booster: HKCU delete %s: %s", value_name, exc)
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -437,13 +439,17 @@ def _stop_sysmain() -> bool:
         return False
 
 
-def _start_sysmain() -> None:
+def _start_sysmain() -> bool:
+    if _sysmain_is_stopped() is False:
+        return True
     try:
         import win32serviceutil
         win32serviceutil.StartService("SysMain")
         logger.info("fps_booster: SysMain service started.")
+        return True
     except Exception as exc:
         logger.warning("fps_booster: could not start SysMain: %s", exc)
+        return False
 
 
 def _sysmain_is_stopped() -> bool | None:
@@ -662,17 +668,19 @@ def apply(settings: dict, game_pid: int = None) -> dict:
     return backup
 
 
-def restore(backup: dict) -> None:
+def restore(backup: dict) -> bool:
     """
     Reverse all changes recorded in *backup* (as returned by :func:`apply`).
 
     Each operation is individually try/except guarded.
     """
+    ok = True
     # --- Power plan ---
     if "power_plan" in backup:
         try:
             set_power_plan(backup["power_plan"])
         except Exception as exc:
+            ok = False
             logger.error("fps_booster: restore power plan failed: %s", exc)
 
     # --- P-core affinity ---
@@ -683,10 +691,18 @@ def restore(backup: dict) -> None:
             kernel32 = ctypes.windll.kernel32
             handle = kernel32.OpenProcess(PROCESS_ALL_ACCESS, False, pid)
             if handle:
-                kernel32.SetProcessAffinityMask(handle, ctypes.c_size_t(old_mask))
+                changed = kernel32.SetProcessAffinityMask(handle, ctypes.c_size_t(old_mask))
                 kernel32.CloseHandle(handle)
-                logger.info("fps_booster: PID %d affinity restored to 0x%X.", pid, old_mask)
+                if changed:
+                    logger.info("fps_booster: PID %d affinity restored to 0x%X.", pid, old_mask)
+                else:
+                    ok = False
+                    logger.error("fps_booster: restore affinity failed for PID %d.", pid)
+            elif psutil.pid_exists(pid):
+                ok = False
+                logger.error("fps_booster: could not open PID %d to restore affinity.", pid)
         except Exception as exc:
+            ok = False
             logger.error("fps_booster: restore affinity failed: %s", exc)
 
     # --- Timer resolution (restore to default 15.625 ms = 156250 × 100ns) ---
@@ -694,6 +710,7 @@ def restore(backup: dict) -> None:
         try:
             set_timer_resolution(156250)
         except Exception as exc:
+            ok = False
             logger.warning("fps_booster: restore timer resolution failed: %s", exc)
 
     # --- Game DVR ---
@@ -701,31 +718,33 @@ def restore(backup: dict) -> None:
         try:
             prev = backup["game_dvr_prev"]
             if prev is None:
-                _delete_hkcu(_GAME_DVR_KEY, "AppCaptureEnabled")
+                if _delete_hkcu(_GAME_DVR_KEY, "AppCaptureEnabled") is False:
+                    ok = False
             else:
                 value, vtype = prev
                 _write_hkcu(_GAME_DVR_KEY, "AppCaptureEnabled", value, vtype)
         except Exception as exc:
+            ok = False
             logger.error("fps_booster: restore Game DVR failed: %s", exc)
 
     # --- SysMain ---
     if backup.get("sysmain_was_running"):
-        try:
-            _start_sysmain()
-        except Exception as exc:
-            logger.error("fps_booster: restore SysMain failed: %s", exc)
+        if _start_sysmain() is False:
+            ok = False
 
     # --- Visual effects ---
     if "visual_effects_prev" in backup:
         try:
             _restore_animations(backup["visual_effects_prev"])
         except Exception as exc:
+            ok = False
             logger.error("fps_booster: restore visual effects failed: %s", exc)
     elif backup.get("visual_effects_disabled"):
         # Legacy backup format (pre-V2): assume animations were on
         try:
             _restore_animations(1)
         except Exception as exc:
+            ok = False
             logger.error("fps_booster: restore visual effects failed: %s", exc)
 
     # --- Fullscreen optimisation ---
@@ -734,13 +753,16 @@ def restore(backup: dict) -> None:
             game_exe = backup["fullscreen_opt_game_exe"]
             prev_val = backup.get("fullscreen_opt_prev")
             if prev_val is None:
-                _delete_hkcu(_APP_COMPAT_LAYERS, game_exe)
+                if _delete_hkcu(_APP_COMPAT_LAYERS, game_exe) is False:
+                    ok = False
             else:
                 _write_hkcu(_APP_COMPAT_LAYERS, game_exe, prev_val, winreg.REG_SZ)
         except Exception as exc:
+            ok = False
             logger.error("fps_booster: restore fullscreen opt failed: %s", exc)
 
-    logger.info("fps_booster: restore() complete.")
+    logger.info("fps_booster: restore() complete (ok=%s).", ok)
+    return ok
 
 
 # ---------------------------------------------------------------------------
@@ -753,8 +775,8 @@ class FpsBooster:
     def apply(self, settings: dict, game_pid: int = None) -> dict:
         return apply(settings, game_pid=game_pid)
 
-    def restore(self, backup: dict) -> None:
-        restore(backup)
+    def restore(self, backup: dict) -> bool:
+        return restore(backup)
 
     def get_active_power_plan(self) -> str:
         return get_active_power_plan()

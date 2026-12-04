@@ -557,6 +557,9 @@ class TabMonitor(QWidget):
         latency_ms  : round-trip time in milliseconds (ignored when timed_out is True)
         timed_out   : True if no reply was received
         """
+        if host.strip().lower() != self._current_host.strip().lower():
+            return
+
         if timed_out:
             self._timeouts += 1
             jitter = self._last_jitter

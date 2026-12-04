@@ -121,13 +121,31 @@ class MainWindow(QMainWindow):
         self._total_count = 0
         self._current_game = None
         self._current_game_pid: int = 0
+        self._deferred_stable_game: str | None = None
         self._game_mode_active = False
         self._game_mode_applied = False   # True only if Game Mode itself applied changes
         self._game_mode_pending = False   # latest value for debounce
         self._game_mode_dscp_policy: str | None = None   # active CS2-class DSCP policy name
         self._pre_game_mode_settings = None   # tab toggle snapshot, restored on deactivate
+        self._unresolved_restore_state = False
+        if self.state_guard:
+            try:
+                persisted = self.state_guard.get_state()
+                if isinstance(persisted, dict):
+                    self._unresolved_restore_state = bool(
+                        persisted.get("backup_history")
+                    )
+            except Exception as exc:
+                self._unresolved_restore_state = True
+                logger.warning("Could not inspect pending restore state: %s", exc)
         self._auto_game_mode = False      # mirrors tab_settings auto_game_mode checkbox
         self.tray = None                  # set by main.py after TrayIcon is created
+
+        # Read-only, per-session latency guard for VALORANT and CS2.
+        # This object has no system mutation dependencies.
+        from core.stable_ping_guard import StablePingGuard
+        self._stable_ping_guard = StablePingGuard()
+        self._stable_ping_guard_enabled = True
 
         # Worker signal objects (created once, reused for all pool tasks)
         self._latency_signals = _LatencyWorkerSignals()
@@ -217,30 +235,11 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ Adaptive engine
 
     def _init_adaptive_engine(self):
-        from core.adaptive_engine import (
-            AdaptiveEngine, DnsFailoverRule, PingSpikeRule, BackgroundEscalationRule,
-        )
+        from core.adaptive_engine import AdaptiveEngine
         self._adaptive_engine = AdaptiveEngine()
-
-        # DNS failover — cycle providers when loss > 10% for 30s
-        self._adaptive_engine.add_rule(DnsFailoverRule(
-            dns_switcher_factory=self._get_dns_switcher,
-            state_guard=self.state_guard,
-        ))
-
-        # Ping spike — enable LSO disable when 3+ spikes > 50ms in 60s
-        self._adaptive_engine.add_rule(PingSpikeRule(
-            wifi_optimizer_factory=self._get_wifi_optimizer,
-            state_guard=self.state_guard,
-        ))
-
-        # Background escalation — pause services when loss spikes during gaming
-        self._adaptive_engine.add_rule(BackgroundEscalationRule(
-            bg_killer_factory=self._get_background_killer,
-            state_guard=self.state_guard,
-        ))
-
-        self._adaptive_engine.set_recommendation_callback(self._on_adaptive_recommendation)
+        # Legacy DNS/NIC/service rules are intentionally not registered. Their
+        # fixed thresholds could misdiagnose a healthy distant game server and
+        # suggest unrelated system changes. Stable Ping Guard is metric-only.
 
     def _get_dns_switcher(self):
         from core.dns_switcher import DnsSwitcher
@@ -392,6 +391,26 @@ class MainWindow(QMainWindow):
     @pyqtSlot(str, float, bool)
     def on_ping_reading(self, host: str, latency_ms: float, timed_out: bool):
         """Called from PingMonitor thread via Qt signal (thread-safe)."""
+        monitor = self.__dict__.get("ping_monitor")
+        active_host = getattr(monitor, "host", None)
+        if (
+            isinstance(active_host, str)
+            and active_host.strip()
+            and host.strip().lower() != active_host.strip().lower()
+        ):
+            logger.debug(
+                "Ignoring stale ping reading for %s; active host is %s",
+                host,
+                active_host,
+            )
+            return
+
+        guard_active = self._observe_stable_ping_guard(
+            host,
+            None if timed_out else latency_ms,
+            timed_out,
+        )
+
         self._total_count += 1
         if timed_out:
             self._loss_count += 1
@@ -407,16 +426,161 @@ class MainWindow(QMainWindow):
 
         self.tab_dashboard.update_ping_stats(avg_ping, jitter, loss_pct)
         self.tab_monitor.add_reading(host, latency_ms, timed_out)
-        self._check_connectivity_health(loss_pct, jitter or 0.0)
-
-        # Feed the adaptive engine
-        self._adaptive_engine.on_reading(host, latency_ms, timed_out)
+        if not guard_active:
+            from core.stable_ping_policy import is_stable_ping_game
+            if not is_stable_ping_game(self.__dict__.get("_current_game")):
+                self._check_connectivity_health(loss_pct, jitter or 0.0)
+                self._adaptive_engine.on_reading(host, latency_ms, timed_out)
 
     def _compute_jitter(self, readings: list) -> float:
         if len(readings) < 2:
             return 0.0
         diffs = [abs(readings[i] - readings[i-1]) for i in range(1, len(readings))]
         return sum(diffs) / len(diffs)
+
+    def _guard_instance(self):
+        guard = self.__dict__.get("_stable_ping_guard")
+        if guard is None:
+            from core.stable_ping_guard import StablePingGuard
+            guard = StablePingGuard()
+            self._stable_ping_guard = guard
+        return guard
+
+    def _start_stable_ping_guard(self, exe_name: str | None) -> bool:
+        """Start metric-only monitoring for a supported game."""
+        from core.stable_ping_policy import is_stable_ping_game
+
+        if (
+            not self.__dict__.get("_stable_ping_guard_enabled", True)
+            or not is_stable_ping_game(exe_name)
+        ):
+            self._stop_stable_ping_guard()
+            return False
+        if self._has_unresolved_game_mode_state():
+            self._stop_stable_ping_guard("waiting for earlier settings to restore")
+            return False
+
+        monitor = self.__dict__.get("ping_monitor")
+        host = getattr(monitor, "host", None) or "1.1.1.1"
+        guard = self._guard_instance()
+        started = guard.start_session(exe_name, str(host))
+        if started:
+            self._render_stable_ping_guard(guard.snapshot())
+        return started
+
+    def _has_unresolved_game_mode_state(self) -> bool:
+        """Return True while any earlier mutating session lacks confirmed cleanup."""
+        return bool(
+            self.__dict__.get("_game_mode_applied")
+            or self.__dict__.get("_game_mode_dscp_policy")
+            or self.__dict__.get("_unresolved_restore_state")
+        )
+
+    def _stop_stable_ping_guard(self, detail: str = "waiting for VALORANT or CS2") -> None:
+        guard = self.__dict__.get("_stable_ping_guard")
+        if guard is not None:
+            guard.stop_session()
+        dashboard = self.__dict__.get("tab_dashboard")
+        setter = getattr(dashboard, "set_stable_ping_guard", None)
+        if setter:
+            setter("idle", detail)
+
+    def _observe_stable_ping_guard(
+        self,
+        host: str,
+        latency_ms: float | None,
+        timed_out: bool,
+    ) -> bool:
+        guard = self.__dict__.get("_stable_ping_guard")
+        if guard is None or not guard.is_active:
+            return False
+        try:
+            events = guard.observe(host, latency_ms, timed_out)
+            self._render_stable_ping_guard(guard.snapshot())
+            for event in events:
+                self._notify_stable_ping_guard_event(event)
+        except (TypeError, ValueError) as exc:
+            logger.warning("Stable Ping Guard ignored invalid reading: %s", exc)
+        return True
+
+    def _render_stable_ping_guard(self, snapshot) -> None:
+        dashboard = self.__dict__.get("tab_dashboard")
+        setter = getattr(dashboard, "set_stable_ping_guard", None)
+        if not setter:
+            return
+
+        from core.stable_ping_guard import EventKind, GuardState
+
+        if snapshot.state is GuardState.WARMING:
+            required = self._guard_instance().config.warmup_successes
+            setter(
+                "warming",
+                f"learning baseline ({snapshot.sample_count} probes; needs {required} replies)",
+            )
+        elif snapshot.state is GuardState.MONITORING:
+            baseline = (
+                f"baseline {snapshot.baseline_ms:.0f} ms"
+                if snapshot.baseline_ms is not None
+                else "monitoring"
+            )
+            setter("stable", baseline)
+        elif snapshot.state is GuardState.DEGRADED:
+            if snapshot.condition is EventKind.TARGET_UNAVAILABLE:
+                setter("unavailable", "endpoint does not answer ping; game loss unconfirmed")
+            elif snapshot.condition is EventKind.LOSS_BURST:
+                setter("degraded", f"{snapshot.recent_loss_pct:.1f}% recent probe loss")
+            else:
+                threshold = (
+                    f"{snapshot.threshold_ms:.0f} ms"
+                    if snapshot.threshold_ms is not None
+                    else "session threshold"
+                )
+                setter("degraded", f"latency burst over {threshold}")
+        else:
+            setter("idle", "waiting for VALORANT or CS2")
+
+    def _notify_stable_ping_guard_event(self, event) -> None:
+        from core.stable_ping_guard import EventKind, GuardState
+
+        snapshot = event.snapshot
+        if event.kind is EventKind.SPIKE_BURST:
+            baseline = snapshot.baseline_ms or 0.0
+            threshold = snapshot.threshold_ms or 0.0
+            message = (
+                f"Latency burst detected: session threshold {threshold:.0f} ms "
+                f"(baseline {baseline:.0f} ms). No settings changed."
+            )
+            level = "warning"
+        elif event.kind is EventKind.LOSS_BURST:
+            message = (
+                f"Recent probe loss reached {snapshot.recent_loss_pct:.1f}%. "
+                "No settings changed."
+            )
+            level = "warning"
+        elif event.kind is EventKind.TARGET_UNAVAILABLE:
+            message = (
+                "Monitored endpoint stopped answering ping. This does not prove "
+                "the game connection is losing packets."
+            )
+            level = "warning"
+        elif snapshot.state is GuardState.WARMING:
+            message = (
+                "Stable Ping Guard: endpoint is responding again; "
+                "baseline learning continues."
+            )
+            level = "success"
+        else:
+            message = "Stable Ping Guard: replies returned to the session baseline."
+            level = "success"
+
+        logger.info("Stable Ping Guard event: %s", message)
+        monitor = self.__dict__.get("tab_monitor")
+        add_alert = getattr(monitor, "add_health_alert", None)
+        if add_alert:
+            add_alert(message)
+        toast = self.__dict__.get("_toast")
+        if toast:
+            toast.show_message(message, level, duration_ms=6000)
 
     def _reset_ping_stats_for_host_switch(self, new_host: str, reset_monitor_tab: bool = True) -> None:
         # Without this, the 20-sample rolling window in on_ping_reading mixes
@@ -431,6 +595,10 @@ class MainWindow(QMainWindow):
         self._consecutive_jitter_spikes = 0
         if reset_monitor_tab:
             self.tab_monitor.set_host(new_host)
+        guard = self.__dict__.get("_stable_ping_guard")
+        if guard is not None and guard.is_active:
+            guard.reset_host(new_host)
+            self._render_stable_ping_guard(guard.snapshot())
 
     def _find_running_game_for_mode(self) -> str | None:
         """Return a currently running watched game, prioritizing stable-ping games."""
@@ -460,6 +628,25 @@ class MainWindow(QMainWindow):
                 return exe_name
         return running[0] if running else None
 
+    def _find_other_running_stable_game(self, excluded_exe: str) -> str | None:
+        """Find another watched stable game while an exit signal is in flight."""
+        from core.stable_ping_policy import is_stable_ping_game
+
+        watcher = self.__dict__.get("process_watcher")
+        if watcher is None:
+            return None
+        try:
+            running = watcher.get_running_games()
+        except Exception as exc:
+            logger.warning("ProcessWatcher replacement-game query failed: %s", exc)
+            return None
+
+        excluded = excluded_exe.strip().lower()
+        for exe_name in running:
+            if exe_name.strip().lower() != excluded and is_stable_ping_game(exe_name):
+                return exe_name
+        return None
+
     def _mark_game_detected(self, exe_name: str) -> None:
         """Update UI state for a detected game and locate its PID for route analysis."""
         self._current_game = exe_name
@@ -478,6 +665,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             logger.warning("PID lookup failed for '%s': %s", exe_name, exc)
         self.tab_route.on_game_detected(exe_name, self._current_game_pid)
+        self._start_stable_ping_guard(exe_name)
 
     def _wifi_apply_outcome(self, backup: dict) -> tuple[bool, str]:
         """Return (usable, message) from Wi-Fi apply verification metadata."""
@@ -508,6 +696,31 @@ class MainWindow(QMainWindow):
     @pyqtSlot(str)
     def on_game_launched(self, exe_name: str):
         logger.info(f"Game launched: {exe_name}")
+        from core.stable_ping_policy import is_stable_ping_game
+
+        current_game = self.__dict__.get("_current_game")
+        current_is_stable = is_stable_ping_game(current_game)
+        incoming_is_stable = is_stable_ping_game(exe_name)
+        if current_is_stable and not incoming_is_stable:
+            logger.info(
+                "Keeping active Stable Ping Guard for %s; ignoring secondary game %s",
+                current_game,
+                exe_name,
+            )
+            return
+        inherited_game_mode_state = self._has_unresolved_game_mode_state()
+        if incoming_is_stable and inherited_game_mode_state:
+            self._deferred_stable_game = exe_name
+            message = (
+                "Stable Ping Guard is waiting because earlier Game Mode settings "
+                "are not confirmed restored."
+            )
+            logger.warning("%s Game=%s", message, current_game or "none")
+            self._set_status(message)
+            self._toast.show_message(message, "warning", duration_ms=7000)
+            return
+        if incoming_is_stable:
+            self._deferred_stable_game = None
         self._mark_game_detected(exe_name)
 
         if self._game_mode_active:
@@ -527,14 +740,37 @@ class MainWindow(QMainWindow):
             self._ping_host_before_game = self.ping_monitor.host
             self.ping_monitor.set_host(ip)
             self._reset_ping_stats_for_host_switch(ip)
-        self.tab_dashboard.set_ping_host(f"Game Server ({ip})")
-        logger.info("PingMonitor re-targeted to game server %s", ip)
+        self.tab_dashboard.set_ping_host(f"Game endpoint candidate ({ip})")
+        logger.info("PingMonitor re-targeted to game endpoint candidate %s", ip)
 
     @pyqtSlot(str)
     def on_game_exited(self, exe_name: str):
         logger.info(f"Game exited: {exe_name}")
+        current_game = self.__dict__.get("_current_game")
+        if (
+            not current_game
+            or current_game.strip().lower() != exe_name.strip().lower()
+        ):
+            deferred = self.__dict__.get("_deferred_stable_game")
+            if deferred and deferred.strip().lower() == exe_name.strip().lower():
+                self._deferred_stable_game = None
+            logger.info(
+                "Ignoring exit for %s; active game is %s",
+                exe_name,
+                current_game or "none",
+            )
+            return
+
+        from core.stable_ping_policy import is_stable_ping_game
+        stable_guard_exit = is_stable_ping_game(exe_name)
+        replacement_game = (
+            self._find_other_running_stable_game(exe_name)
+            if stable_guard_exit
+            else None
+        )
         self._current_game = None
         self._current_game_pid = 0
+        self._stop_stable_ping_guard()
         # Cancel any pending P-core re-apply ticks targeted at this PID.
         self._pcore_reapply_timer.stop()
         self._pcore_reapply_remaining = 0
@@ -551,8 +787,30 @@ class MainWindow(QMainWindow):
             self._reset_ping_stats_for_host_switch(self._ping_host_before_game)
         self.tab_dashboard.set_ping_host("Current Ping")
 
-        if self._game_mode_active:
+        if (
+            not stable_guard_exit
+            and (
+                self._game_mode_active
+                or self._has_unresolved_game_mode_state()
+            )
+        ):
             self._deactivate_game_mode()
+
+        next_game = self.__dict__.get("_deferred_stable_game") or replacement_game
+        self._deferred_stable_game = None
+        unresolved_game_mode_state = self._has_unresolved_game_mode_state()
+        if next_game and unresolved_game_mode_state:
+            self._deferred_stable_game = next_game
+            message = (
+                "Stable Ping Guard is waiting because earlier Game Mode settings "
+                "could not be fully restored."
+            )
+            logger.warning(message)
+            self._set_status(message)
+            self._toast.show_message(message, "warning", duration_ms=7000)
+            return
+        if next_game:
+            self.on_game_launched(next_game)
 
     # ------------------------------------------------------------------ Game Mode
 
@@ -592,9 +850,11 @@ class MainWindow(QMainWindow):
             self._game_mode_applied = False
             if is_stable_ping_game(exe_name):
                 label = self._stable_ping_label(exe_name)
-                self._set_status(f"{label} Game Mode monitoring only - no Wi-Fi changes applied")
+                self._set_status(
+                    f"{label} Stable Ping Guard active - Guard applied no system settings"
+                )
                 self._toast.show_message(
-                    f"{label} Game Mode monitoring only - Wi-Fi tweaks are manual",
+                    f"{label} Stable Ping Guard is read-only - Guard made no PC changes",
                     "info",
                 )
                 return
@@ -703,52 +963,90 @@ class MainWindow(QMainWindow):
         else:
             self._toast.show_message("Game Mode: configured profile applied", "success")
 
-    def _deactivate_game_mode(self):
-        """Restore settings only if Game Mode was the one that applied them."""
-        # restore_all() below restarts paused services synchronously, which
-        # produces the same kind of brief blip as the apply path — clear the
-        # streak so the next reading doesn't get counted against the old run.
+    def _deactivate_game_mode(self) -> bool:
+        """Best-effort restore; retain every recovery handle until confirmed."""
         self._consecutive_jitter_spikes = 0
 
-        # DSCP teardown is intentional even when _game_mode_applied is False — a
-        # successful DSCP apply with a failed Wi-Fi apply would otherwise leak
-        # the QoS policy registry key past Game Mode deactivation.
-        if self._game_mode_dscp_policy:
+        had_dscp = bool(self.__dict__.get("_game_mode_dscp_policy"))
+        dscp_ok = True
+        if had_dscp:
             try:
                 from core import bandwidth_manager
-                bandwidth_manager.remove_dscp_policy(self._game_mode_dscp_policy)
-            except Exception as e:
-                logger.warning(f"DSCP policy removal failed: {e}")
-            self._game_mode_dscp_policy = None
+                dscp_ok = (
+                    bandwidth_manager.remove_dscp_policy(
+                        self._game_mode_dscp_policy
+                    )
+                    is True
+                )
+            except Exception as exc:
+                dscp_ok = False
+                logger.warning("DSCP policy removal failed: %s", exc)
+            if dscp_ok:
+                self._game_mode_dscp_policy = None
 
-        if not self._game_mode_applied:
-            logger.info("Game Mode deactivated — no Game Mode changes to restore")
-            self._pre_game_mode_settings = None
-            return
-        logger.info("Deactivating game mode, restoring settings")
-        if self.state_guard:
+        state_was_applied = bool(self.__dict__.get("_game_mode_applied"))
+        restore_was_pending = bool(
+            self.__dict__.get("_unresolved_restore_state")
+        )
+        journal_needed = state_was_applied or restore_was_pending or had_dscp
+        journal_ok = True
+        attempted_entries = 0
+        if journal_needed and self.state_guard:
             try:
-                self.state_guard.restore_all()
-                self._game_mode_applied = False
-            except Exception as e:
-                logger.error(f"restore_all failed: {e}")
+                report = self.state_guard.restore_all()
+                journal_ok = getattr(report, "ok", False) is True
+                attempted_entries = int(
+                    getattr(report, "attempted_entries", 0) or 0
+                )
+                if state_was_applied and attempted_entries < 1:
+                    journal_ok = False
+                    logger.error(
+                        "restore_all returned no journal entries for applied state"
+                    )
+            except Exception as exc:
+                journal_ok = False
+                logger.error("restore_all failed: %s", exc)
+        elif state_was_applied or restore_was_pending:
+            journal_ok = False
+            logger.error("No StateGuard available for pending Game Mode restore")
 
-        # restore_all() undid the system changes — now put the tab toggles back
-        # to the user's pre-game selection and drop the now-stale Active badges
-        # so the UI reflects that nothing is applied any more.
-        snap = self._pre_game_mode_settings
-        if snap:
-            self.tab_wifi.set_settings(snap["wifi"])
-            self.tab_wifi.clear_applied()
-            self.tab_fps.set_settings(snap["fps"])
-            self.tab_fps.clear_applied()
-            self.tab_optimizer.set_settings(snap["optimizer"])
-            self.tab_optimizer.clear_applied()
-            self._applied_settings.clear()
-            self.tab_monitor.update_applied_settings(self._applied_settings)
-        self._pre_game_mode_settings = None
+        if journal_ok:
+            self._game_mode_applied = False
+            snap = self._pre_game_mode_settings
+            if snap:
+                self.tab_wifi.set_settings(snap["wifi"])
+                self.tab_wifi.clear_applied()
+                self.tab_fps.set_settings(snap["fps"])
+                self.tab_fps.clear_applied()
+                self.tab_optimizer.set_settings(snap["optimizer"])
+                self.tab_optimizer.clear_applied()
+                self._applied_settings.clear()
+                self.tab_monitor.update_applied_settings(self._applied_settings)
+            self._pre_game_mode_settings = None
 
-        self._toast.show_message("Game Mode: settings restored", "info")
+        if dscp_ok and journal_ok:
+            self._unresolved_restore_state = False
+            if journal_needed:
+                self._toast.show_message("Game Mode: settings restored", "info")
+            else:
+                logger.info("Game Mode deactivated - no changes to restore")
+            return True
+
+        self._unresolved_restore_state = True
+        message = (
+            "Game Mode cleanup is incomplete; Stable Ping Guard will wait. "
+            "Retry cleanup as administrator."
+        )
+        logger.error(
+            "%s DSCP ok=%s, journal ok=%s, attempted entries=%d",
+            message,
+            dscp_ok,
+            journal_ok,
+            attempted_entries,
+        )
+        self._set_status(message)
+        self._toast.show_message(message, "warning", duration_ms=8000)
+        return False
 
     # -------------------------------------------------------- DSCP helpers
 
@@ -789,11 +1087,14 @@ class MainWindow(QMainWindow):
         policy_name = f"NetBoost_{bandwidth_manager._sanitise_name(exe_path)}"
         dscp_value = int(dscp_intent.get("dscp_value", 46))
 
-        if self.state_guard:
-            try:
-                self.state_guard.add_qos_policy(policy_name)
-            except Exception as exc:
-                logger.warning("DSCP state_guard record failed: %s", exc)
+        if not self.state_guard:
+            logger.warning("DSCP skipped: no StateGuard available for safe cleanup")
+            return False
+        try:
+            self.state_guard.add_qos_policy(policy_name)
+        except Exception as exc:
+            logger.warning("DSCP skipped: recovery journal write failed: %s", exc)
+            return False
 
         ok = bandwidth_manager.apply_dscp_policy(policy_name, exe_path, dscp_value)
         if ok:
@@ -1583,10 +1884,20 @@ class MainWindow(QMainWindow):
             proc_interval = settings.get("proc_poll_interval_ms", 1500)
             self.process_watcher.set_poll_interval(proc_interval)
         self._auto_game_mode = settings.get("auto_game_mode", False)
-        self._adaptive_engine.enabled = settings.get("adaptive_mode", False)
-        if not settings.get("adaptive_mode", False):
+        was_guard_enabled = self.__dict__.get("_stable_ping_guard_enabled", True)
+        guard_enabled = settings.get("adaptive_mode", was_guard_enabled)
+        self._stable_ping_guard_enabled = bool(guard_enabled)
+
+        # The legacy mutation-advice engine stays disabled. The historical
+        # adaptive_mode key now controls the read-only guard so existing
+        # settings dictionaries remain compatible.
+        self._adaptive_engine.enabled = False
+        if not self._stable_ping_guard_enabled:
+            self._stop_stable_ping_guard("disabled in Settings")
             self._recommendations.clear()
             self.tab_monitor.set_recommendations([])
+        elif not was_guard_enabled and self.__dict__.get("_current_game"):
+            self._start_stable_ping_guard(self._current_game)
 
     @pyqtSlot(list)
     def _on_game_list_changed(self, game_list: list):

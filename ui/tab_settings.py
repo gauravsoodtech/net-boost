@@ -94,11 +94,14 @@ class TabSettings(QWidget):
         self._chk_start_windows = QCheckBox("Start with Windows")
         self._chk_start_tray    = QCheckBox("Start minimized to tray")
         self._chk_auto_game     = QCheckBox("Auto-enable Game Mode on game detect")
-        self._chk_adaptive      = QCheckBox("Adaptive Advisor - recommend fixes based on network conditions")
+        self._chk_adaptive      = QCheckBox(
+            "Stable Ping Guard - detect relative spikes/loss (no system changes)"
+        )
+        self._chk_adaptive.setChecked(True)
         self._chk_adaptive.setToolTip(
-            "When enabled, NetBoost monitors ping/loss in real-time and\n"
-            "queues suggested DNS, Wi-Fi, and background-service fixes\n"
-            "for you to approve from the Monitor tab."
+            "When enabled, NetBoost learns a per-session latency baseline for\n"
+            "VALORANT and CS2, then reports unusual spikes and packet loss.\n"
+            "It never changes DNS, Wi-Fi, services, drivers, or the registry."
         )
 
         for chk in (self._chk_start_windows, self._chk_start_tray, self._chk_auto_game, self._chk_adaptive):

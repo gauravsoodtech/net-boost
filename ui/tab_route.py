@@ -300,13 +300,13 @@ class TabRoute(QWidget):
     @pyqtSlot(str)
     def _on_server_found(self, ip: str) -> None:
         self._detected_server_ip = ip
-        self._server_label.setText(f"Server: {ip}")
+        self._server_label.setText(f"Candidate endpoint: {ip}")
         self._game_led.setState("green")
         self._manual_ip_input.setText(ip)
         # Notify MainWindow so it can re-target the ping monitor
         self.server_found.emit(ip)
-        # Auto-start trace with the discovered IP
-        self._on_trace_clicked()
+        # Traceroute stays manual. The discovered endpoint may not be the
+        # actual match server, and extra probes are unwanted during a game.
 
     @pyqtSlot()
     def _on_server_not_found(self) -> None:

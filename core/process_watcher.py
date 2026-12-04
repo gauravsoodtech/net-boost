@@ -85,13 +85,15 @@ class ProcessWatcher(QThread):
 
     def run(self) -> None:
         self._running = True
-        # Initialise the baseline without emitting any signals.
+        # Initialise the baseline and emit launches for games already running.
         self._running_set = self._current_watched_running()
         if self._running_set:
             logger.info(
                 "ProcessWatcher started; already running: %s",
                 ", ".join(sorted(self._running_set)),
             )
+            for exe in sorted(self._running_set):
+                self.game_launched.emit(exe)
         else:
             logger.info("ProcessWatcher started; no watched games currently running.")
 

@@ -15,10 +15,13 @@ class TestStateGuard:
 
     @pytest.fixture
     def tmp_appdata(self, tmp_path):
-        """Redirect APPDATA to temp dir."""
+        """Redirect both APPDATA and StateGuard's resolved paths to temp."""
         nb_dir = tmp_path / "NetBoost"
         nb_dir.mkdir()
-        with patch.dict(os.environ, {"APPDATA": str(tmp_path)}):
+        state_file = nb_dir / "state.json"
+        with patch.dict(os.environ, {"APPDATA": str(tmp_path)}), patch(
+            "core.state_guard._STATE_DIR", str(nb_dir)
+        ), patch("core.state_guard._STATE_FILE", str(state_file)):
             yield tmp_path
 
     @pytest.fixture
@@ -27,21 +30,20 @@ class TestStateGuard:
         return StateGuard()
 
     @pytest.fixture
-    def clean_guard(self):
+    def clean_guard(self, tmp_path):
         """
         StateGuard that wipes %APPDATA%\\NetBoost\\state.json before AND after
         the test so backup_history assertions are not polluted by prior runs.
         """
-        from core.state_guard import StateGuard, _STATE_DIR, _STATE_FILE
-        os.makedirs(_STATE_DIR, exist_ok=True)
-        if os.path.exists(_STATE_FILE):
-            os.remove(_STATE_FILE)
-        g = StateGuard()
-        yield g
-        try:
-            os.remove(_STATE_FILE)
-        except FileNotFoundError:
-            pass
+        from core.state_guard import StateGuard
+
+        state_dir = tmp_path / "NetBoost-clean"
+        state_dir.mkdir()
+        state_file = state_dir / "state.json"
+        with patch("core.state_guard._STATE_DIR", str(state_dir)), patch(
+            "core.state_guard._STATE_FILE", str(state_file)
+        ):
+            yield StateGuard()
 
     def test_initial_state_empty(self, guard):
         """Fresh StateGuard has empty state."""
@@ -118,7 +120,11 @@ class TestStateGuard:
 
         with patch("psutil.pid_exists", return_value=False):
             # Patch the module-level restore_all — that's what check_and_heal() calls directly.
-            with patch("core.state_guard.restore_all") as mock_restore:
+            from core.state_guard import RestoreReport
+            with patch(
+                "core.state_guard.restore_all",
+                return_value=RestoreReport(),
+            ) as mock_restore:
                 healed = guard.check_and_heal()
 
         assert healed is True
@@ -193,17 +199,20 @@ class TestStateGuard:
         assert isinstance(healed, bool)  # Should not raise
 
     def test_restore_all_is_best_effort(self, guard):
-        """restore_all() should not raise even if individual restores fail."""
+        """A failed section is reported while later sections are still tried."""
         guard.record_dns_backup({"adapter": "Wi-Fi", "original_dns": {"is_dhcp": True}})
         guard.add_paused_service("wuauserv")
 
-        # Mock the dns_switcher to raise
-        with patch("core.dns_switcher.DnsSwitcher") as MockDns:
-            MockDns.return_value.restore.side_effect = Exception("DNS restore failed")
-            try:
-                guard.restore_all()
-            except Exception as e:
-                pytest.fail(f"restore_all() raised unexpectedly: {e}")
+        with patch(
+            "core.dns_optimizer.restore",
+            side_effect=Exception("DNS restore failed"),
+        ), patch("core.background_killer.resume_service") as resume_service:
+            report = guard.restore_all()
+
+        assert report.ok is False
+        assert report.state_retained is True
+        assert any(f.section == "DNS" for f in report.failures)
+        assert call("wuauserv") in resume_service.call_args_list
 
     # --- backup_history (Phase D) ---
     #
@@ -260,10 +269,90 @@ class TestStateGuard:
         clean_guard.record_dns_backup({"primary": "8.8.8.8"})
         assert state_path.exists()
 
-        with patch("core.dns_optimizer.restore"):
-            clean_guard.restore_all()
+        with patch("core.dns_optimizer.restore", return_value=True):
+            report = clean_guard.restore_all()
 
+        assert report.ok is True
+        assert report.attempted_entries == 1
         assert not state_path.exists()
+
+    def test_restore_failure_retains_journal_then_successful_retry_clears(self, clean_guard):
+        """Keep the original evidence until cleanup is confirmed."""
+        import pathlib
+        from core.state_guard import _STATE_FILE
+
+        state_path = pathlib.Path(_STATE_FILE)
+        clean_guard.record_dns_backup({"adapter": "Wi-Fi", "primary": "8.8.8.8"})
+
+        with patch("core.dns_optimizer.restore", return_value=False):
+            first = clean_guard.restore_all()
+
+        assert first.ok is False
+        assert first.state_retained is True
+        assert state_path.exists()
+        assert clean_guard.get_state()["backup_history"]
+
+        with patch("core.dns_optimizer.restore", return_value=True):
+            second = clean_guard.restore_all()
+
+        assert second.ok is True
+        assert not state_path.exists()
+
+    def test_failed_dscp_removal_retains_journal(self, clean_guard):
+        clean_guard.add_qos_policy("NetBoost_test")
+
+        with patch("core.bandwidth_manager.remove_policy", return_value=False):
+            report = clean_guard.restore_all()
+
+        assert report.ok is False
+        assert any(f.section == "QoS" for f in report.failures)
+        assert clean_guard.get_state()["backup_history"]
+
+    def test_failed_wifi_restart_retains_journal(self, clean_guard):
+        clean_guard.record_wifi_backup({
+            "_requires_restart": True,
+            "_adapter_found": True,
+            "_driver_desc": "Intel AX211",
+            "_adapter_key": "adapter-key",
+            "PowerSavingMode": 1,
+        })
+
+        with patch("core.wifi_optimizer.restore", return_value=True), patch(
+            "core.wifi_optimizer.restart_adapter",
+            return_value={"ok": False, "error": "access denied"},
+        ):
+            report = clean_guard.restore_all()
+
+        assert report.ok is False
+        assert any(f.section == "Wi-Fi restart" for f in report.failures)
+        assert clean_guard.get_state()["backup_history"]
+
+    def test_access_denied_pid_is_failure_but_missing_pid_is_resolved(self, clean_guard):
+        import psutil
+
+        clean_guard.add_suspended_pid(111)
+        clean_guard.add_suspended_pid(222)
+        denied = psutil.AccessDenied(pid=111)
+        missing = psutil.NoSuchProcess(pid=222)
+
+        with patch("core.state_guard.psutil.Process", side_effect=[denied, missing]):
+            report = clean_guard.restore_all()
+
+        assert report.ok is False
+        assert [f.target for f in report.failures if f.section == "Process"] == ["111"]
+        assert clean_guard.get_state()["backup_history"]
+
+    def test_failed_state_file_clear_is_reported(self, clean_guard):
+        clean_guard.record_dns_backup({"adapter": "Wi-Fi", "primary": "8.8.8.8"})
+
+        with patch("core.dns_optimizer.restore", return_value=True), patch(
+            "core.state_guard.clear", return_value=False
+        ):
+            report = clean_guard.restore_all()
+
+        assert report.ok is False
+        assert report.state_retained is True
+        assert any(f.section == "Journal" for f in report.failures)
 
     def test_restore_all_restarts_wifi_once_after_replayed_restores(self, clean_guard):
         """Wi-Fi restore needs one miniport reset after all snapshots replay."""

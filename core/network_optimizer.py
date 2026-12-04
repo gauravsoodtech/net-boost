@@ -76,7 +76,7 @@ def _read_reg(key_path: str, value_name: str):
         return None
 
 
-def _delete_reg(key_path: str, value_name: str) -> None:
+def _delete_reg(key_path: str, value_name: str) -> bool:
     """Delete *value_name* from HKLM\\*key_path*, silently ignoring absence."""
     try:
         with winreg.OpenKey(
@@ -87,12 +87,14 @@ def _delete_reg(key_path: str, value_name: str) -> None:
         ) as key:
             winreg.DeleteValue(key, value_name)
         logger.info("Registry delete: HKLM\\%s\\%s", key_path, value_name)
+        return True
     except FileNotFoundError:
-        pass  # already gone — that's fine
+        return True
     except OSError as exc:
         logger.warning(
             "Could not delete HKLM\\%s\\%s: %s", key_path, value_name, exc
         )
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -243,12 +245,13 @@ def apply(settings: dict) -> dict:
     return backup
 
 
-def restore(backup: dict) -> None:
+def restore(backup: dict) -> bool:
     """
     Restore registry values from *backup* (as returned by :func:`apply`).
 
     Values that did not previously exist are deleted.
     """
+    ok = True
     # Resolve GUIDs once for all adapters.
     guids = get_interface_guids()
 
@@ -256,32 +259,41 @@ def restore(backup: dict) -> None:
     for adapter_name, iface_backup in backup.get("interfaces", {}).items():
         key_path = guids.get(adapter_name)
         if key_path is None:
+            ok = False
             logger.warning(
                 "Cannot restore adapter '%s': GUID not found.", adapter_name,
             )
             continue
         for value_name, original in iface_backup.items():
-            _restore_value(key_path, value_name, original)
+            if not _restore_value(key_path, value_name, original):
+                ok = False
 
     # Restore global values.
     for value_name, original in backup.get("global", {}).items():
-        _restore_value(_GLOBAL_KEY, value_name, original)
+        if not _restore_value(_GLOBAL_KEY, value_name, original):
+            ok = False
 
-    logger.info("TCP registry values restored.")
+    logger.info("TCP registry restore complete (ok=%s).", ok)
+    return ok
 
 
-def _restore_value(key_path: str, value_name: str, original) -> None:
+def _restore_value(key_path: str, value_name: str, original) -> bool:
     """Write *original* back, or delete the value if *original* is None."""
     if original is None:
-        _delete_reg(key_path, value_name)
+        return _delete_reg(key_path, value_name) is not False
     elif isinstance(original, (tuple, list)) and len(original) >= 2:
         value, vtype = original[0], original[1]
-        _write_reg(key_path, value_name, value, vtype)
+        try:
+            _write_reg(key_path, value_name, value, vtype)
+            return True
+        except OSError:
+            return False
     else:
         logger.warning(
             "Unexpected backup format for %s\\%s: %r — skipping",
             key_path, value_name, original,
         )
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -309,6 +321,6 @@ class NetworkOptimizer:
         """
         return apply(settings)
 
-    def restore(self, backup: dict) -> None:
+    def restore(self, backup: dict) -> bool:
         """Restore registry values from *backup* (returned by :meth:`apply`)."""
-        restore(backup)
+        return restore(backup)

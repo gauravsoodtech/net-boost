@@ -126,7 +126,7 @@ class DnsSwitcher:
         logger.info("DNS switched to '%s' on adapter '%s'.", provider, adapter)
         return backup
 
-    def restore(self, backup: dict) -> None:
+    def restore(self, backup: dict) -> bool:
         """
         Restore DNS settings from *backup*.
 
@@ -136,7 +136,7 @@ class DnsSwitcher:
         adapter = backup.get("adapter")
         if not adapter:
             logger.warning("DNS restore: no adapter in backup; skipping.")
-            return
+            return False
 
         dns_info = backup.get("original_dns") or backup.get("previous") or {}
 
@@ -151,6 +151,7 @@ class DnsSwitcher:
                 self.set_dhcp_dns(adapter)
 
         logger.info("DNS restored for adapter '%s'.", adapter)
+        return True
 
 
 # ---------------------------------------------------------------------------
@@ -435,6 +436,6 @@ def apply(
     )
 
 
-def restore(backup: dict) -> None:
+def restore(backup: dict) -> bool:
     """Restore DNS settings from *backup* (module-level API)."""
-    DnsSwitcher().restore(backup)
+    return DnsSwitcher().restore(backup)

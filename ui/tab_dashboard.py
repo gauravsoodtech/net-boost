@@ -143,7 +143,22 @@ class TabDashboard(QWidget):
             badge.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
             root.addWidget(badge, 1, col)
 
-        # ── Row 2: Battery warning ───────────────────────────────────────────
+        # ── Row 2: Stable Ping Guard status ──────────────────────────────────
+        self._guard_status = QLabel(
+            "Stable Ping Guard: waiting for VALORANT or CS2"
+        )
+        self._guard_status.setAlignment(Qt.AlignCenter)
+        self._guard_status.setStyleSheet(
+            "background-color: #102330; color: #4fc3f7;"
+            " border: 1px solid #28556c; border-radius: 5px;"
+            " font-size: 12px; font-weight: 600; padding: 7px;"
+        )
+        self._guard_status.setToolTip(
+            "Read-only session monitor. It does not change Windows or network settings."
+        )
+        root.addWidget(self._guard_status, 2, 0, 1, 4)
+
+        # ── Row 3: Battery warning ───────────────────────────────────────────
         self._battery_warning = QLabel(
             "  WARNING: Running on battery — optimisation effectiveness reduced  "
         )
@@ -154,21 +169,22 @@ class TabDashboard(QWidget):
             " font-size: 12px; font-weight: 600; padding: 6px;"
         )
         self._battery_warning.setVisible(False)
-        root.addWidget(self._battery_warning, 2, 0, 1, 4)
+        root.addWidget(self._battery_warning, 3, 0, 1, 4)
 
-        # ── Row 3: Status message ────────────────────────────────────────────
+        # ── Row 4: Status message ────────────────────────────────────────────
         self._status_label = QLabel("NetBoost ready.")
         self._status_label.setAlignment(Qt.AlignCenter)
         self._status_label.setStyleSheet(
             "color: #9e9e9e; font-size: 12px; background: transparent; border: none;"
         )
-        root.addWidget(self._status_label, 3, 0, 1, 4)
+        root.addWidget(self._status_label, 4, 0, 1, 4)
 
         # Row stretches
         root.setRowStretch(0, 0)
         root.setRowStretch(1, 1)
         root.setRowStretch(2, 0)
         root.setRowStretch(3, 0)
+        root.setRowStretch(4, 0)
         for col in range(4):
             root.setColumnStretch(col, 1)
 
@@ -223,6 +239,26 @@ class TabDashboard(QWidget):
     def set_ping_host(self, host: str) -> None:
         """Update the ping badge label to show which host is being monitored."""
         self._badge_ping.set_label(host)
+
+    def set_stable_ping_guard(self, state: str, detail: str = "") -> None:
+        """Show read-only guard state without implying a network fix."""
+        state_key = (state or "idle").lower()
+        colors = {
+            "idle": ("#102330", "#4fc3f7", "#28556c"),
+            "warming": ("#2d2608", "#ffeb3b", "#756516"),
+            "stable": ("#102816", "#4caf50", "#296b34"),
+            "degraded": ("#321414", "#ff6b6b", "#8a3030"),
+            "unavailable": ("#2d210f", "#ff9800", "#805620"),
+        }
+        background, foreground, border = colors.get(state_key, colors["idle"])
+        title = state_key.replace("_", " ").title()
+        suffix = f" - {detail}" if detail else ""
+        self._guard_status.setText(f"Stable Ping Guard: {title}{suffix}")
+        self._guard_status.setStyleSheet(
+            f"background-color: {background}; color: {foreground};"
+            f" border: 1px solid {border}; border-radius: 5px;"
+            " font-size: 12px; font-weight: 600; padding: 7px;"
+        )
 
     def set_game_detected(self, name) -> None:
         """Show/hide the detected game name."""

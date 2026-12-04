@@ -155,6 +155,10 @@ class TestDnsSwitcher:
             "                                         1.0.0.1\n"
             "    Register with which suffix:          Primary only\n"
         )
-        with patch.object(switcher, "_run_netsh", return_value=sample_output):
+        # Force the documented fallback path and isolate this parser test from
+        # the host adapter's real registry DNS values.
+        with patch(
+            "core.dns_switcher._get_dns_from_registry", return_value=None
+        ), patch("core.dns_switcher._run_netsh", return_value=sample_output):
             result = switcher.get_current_dns("Wi-Fi")
         assert result["primary"] == "1.1.1.1"

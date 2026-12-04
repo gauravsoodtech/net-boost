@@ -163,10 +163,10 @@ def test_valorant_game_mode_is_monitoring_only():
     assert window.tab_wifi.marked is None
     assert window.tab_monitor.applied is None
     window._set_status.assert_any_call(
-        "VALORANT Game Mode monitoring only - no Wi-Fi changes applied"
+        "VALORANT Stable Ping Guard active - Guard applied no system settings"
     )
     assert window._toast.messages[-1] == (
-        "VALORANT Game Mode monitoring only - Wi-Fi tweaks are manual",
+        "VALORANT Stable Ping Guard is read-only - Guard made no PC changes",
         "info",
         None,
     )

@@ -109,7 +109,7 @@ def _pause_or_stop_service(name: str) -> dict:
     return entry
 
 
-def _resume_or_start_service(backup_entry: dict) -> None:
+def _resume_or_start_service(backup_entry: dict) -> bool:
     """
     Reverse the action recorded in *backup_entry* (pause → continue,
     stop → start).
@@ -118,21 +118,40 @@ def _resume_or_start_service(backup_entry: dict) -> None:
     action = backup_entry.get("action", "none")
 
     if action == "none":
-        return
+        return True
+
+    state = _get_service_state(name)
+    if state == win32service.SERVICE_RUNNING:
+        return True
 
     if action == "pause":
         try:
             win32serviceutil.ContinueService(name)
-            logger.info("background_killer: service '%s' resumed.", name)
+            _wait_for_service_state(name, win32service.SERVICE_RUNNING, timeout=10)
+            if _get_service_state(name) == win32service.SERVICE_RUNNING:
+                logger.info("background_killer: service '%s' resumed.", name)
+                return True
+            logger.warning("background_killer: service '%s' did not resume.", name)
+            return False
         except Exception as exc:
             logger.warning("background_killer: could not resume service '%s': %s", name, exc)
+            return False
 
     elif action == "stop":
         try:
             win32serviceutil.StartService(name)
-            logger.info("background_killer: service '%s' started.", name)
+            _wait_for_service_state(name, win32service.SERVICE_RUNNING, timeout=10)
+            if _get_service_state(name) == win32service.SERVICE_RUNNING:
+                logger.info("background_killer: service '%s' started.", name)
+                return True
+            logger.warning("background_killer: service '%s' did not start.", name)
+            return False
         except Exception as exc:
             logger.warning("background_killer: could not start service '%s': %s", name, exc)
+            return False
+
+    logger.warning("background_killer: unknown restore action '%s' for %s", action, name)
+    return False
 
 
 def _wait_for_service_state(name: str, desired_state: int, timeout: int = 10) -> None:
@@ -184,15 +203,20 @@ def suspend_process(pid: int) -> None:
         logger.warning("background_killer: suspend error for PID %d: %s", pid, exc)
 
 
-def resume_process(pid: int) -> None:
+def resume_process(pid: int) -> bool:
     """Resume process *pid* via psutil."""
     try:
         psutil.Process(pid).resume()
         logger.info("background_killer: PID %d resumed.", pid)
-    except (psutil.NoSuchProcess, psutil.AccessDenied) as exc:
+        return True
+    except psutil.NoSuchProcess:
+        return True
+    except psutil.AccessDenied as exc:
         logger.debug("background_killer: cannot resume PID %d: %s", pid, exc)
+        return False
     except Exception as exc:
         logger.warning("background_killer: resume error for PID %d: %s", pid, exc)
+        return False
 
 
 def _deprioritize_process(pid: int, name: str) -> None:
@@ -291,37 +315,32 @@ def apply(settings: dict) -> dict:
     return backup
 
 
-def restore(backup: dict) -> None:
+def restore(backup: dict) -> bool:
     """
     Restore services and resume processes from *backup*.
 
     Every operation is individually try/except guarded.
     """
+    ok = True
     # Resume suspended processes first so they can pick up work again.
     for pid in backup.get("suspended_pids", []):
-        try:
-            resume_process(pid)
-        except Exception as exc:
-            logger.warning("background_killer: restore resume PID %d: %s", pid, exc)
+        if resume_process(pid) is False:
+            ok = False
 
     # Restore services.
     for entry in backup.get("services_backup", []):
-        try:
-            _resume_or_start_service(entry)
-        except Exception as exc:
-            logger.warning(
-                "background_killer: restore service '%s': %s",
-                entry.get("name", "?"), exc,
-            )
+        if _resume_or_start_service(entry) is False:
+            ok = False
 
-    logger.info("background_killer: restore() complete.")
+    logger.info("background_killer: restore() complete (ok=%s).", ok)
+    return ok
 
 
 # ---------------------------------------------------------------------------
 # Compat shim — called by state_guard.restore_all
 # ---------------------------------------------------------------------------
 
-def resume_service(name: str) -> None:
+def resume_service(name: str) -> bool:
     """
     Resume or start a single service by *name*.
 
@@ -331,7 +350,7 @@ def resume_service(name: str) -> None:
     entry = {"name": name, "action": "stop", "previous_state": -1}
     # We recorded only the name; default to "stop" so that _resume_or_start_service
     # calls StartService, which is safe whether the service was paused or stopped.
-    _resume_or_start_service(entry)
+    return _resume_or_start_service(entry)
 
 
 # ---------------------------------------------------------------------------
@@ -344,14 +363,14 @@ class BackgroundKiller:
     def apply(self, settings: dict) -> dict:
         return apply(settings)
 
-    def restore(self, backup: dict) -> None:
-        restore(backup)
+    def restore(self, backup: dict) -> bool:
+        return restore(backup)
 
     def suspend_process(self, pid: int) -> None:
         suspend_process(pid)
 
-    def resume_process(self, pid: int) -> None:
-        resume_process(pid)
+    def resume_process(self, pid: int) -> bool:
+        return resume_process(pid)
 
-    def resume_service(self, name: str) -> None:
-        resume_service(name)
+    def resume_service(self, name: str) -> bool:
+        return resume_service(name)

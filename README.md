@@ -4,7 +4,7 @@
 
 ### Advanced Gaming Network Optimizer for Windows
 
-**Eliminate ping spikes · Maximize FPS · Tune your system safely for competitive gaming**
+**Measure ping stability · Diagnose spikes · Keep VALORANT and CS2 sessions read-only**
 
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://python.org)
 [![PyQt5](https://img.shields.io/badge/PyQt5-5.15.11-41CD52?style=for-the-badge&logo=qt&logoColor=white)](https://pypi.org/project/PyQt5/)
@@ -13,7 +13,7 @@
 [![Built with Claude](https://img.shields.io/badge/Built%20with-Claude%20AI-D97706?style=for-the-badge&logo=anthropic&logoColor=white)](https://claude.ai)
 [![Maintained with Codex](https://img.shields.io/badge/Maintained%20with-OpenAI%20Codex-412991?style=for-the-badge&logo=openai&logoColor=white)](https://openai.com/codex)
 
-> **Version 2.1 Released!** Adds Adaptive Advisor: NetBoost detects loss, jitter, ping spikes, and background contention, then queues user-approved recommendations instead of silently changing system settings. Wi-Fi tuning now targets current and legacy Intel AX211 driver property names.
+> **Version 2.1:** Adds Stable Ping Guard for VALORANT and CS2. It learns a relative baseline for the current endpoint, reports state transitions for spike bursts, probe loss, and endpoint availability, and never changes Windows settings.
 
 ![NetBoost Dashboard](https://i.imgur.com/placeholder.png)
 
@@ -23,33 +23,46 @@
 
 ## The Problem
 
-Playing Valorant or CS2 on a gaming laptop over Wi-Fi? You've probably seen this:
+Playing VALORANT or CS2 over Wi-Fi? You may see:
 
-- 🔴 **200–500ms ping spikes** out of nowhere (Intel Wi-Fi power saving kicking in)
-- 🔴 **FPS drops and stutters** mid-game (Windows timer resolution, E-core scheduling)
-- 🔴 **Background apps eating bandwidth** (Windows Update downloading mid-match)
-- 🔴 **GPU clocks dropping** between frames (dynamic P-states on laptop GPUs)
+- 🔴 **Ping spikes or probe loss** during a match
+- 🔴 **An endpoint that stops answering ping** even while the game remains connected
+- 🔴 **A stable local connection but a poor ISP or server route**
+- 🔴 **Latency that is normal for one server but high for another**
 
-NetBoost fixes all of it with one click.
+NetBoost records these conditions and helps you inspect them. It cannot lower distance-, ISP-, route-, or server-added latency, and monitoring alone does not stabilize a connection.
 
 ---
 
 ## Features
 
-### 📶 Wi-Fi Optimizer — Kills Ping Spikes
-The Intel AX211 aggressively power-saves and background-scans by default, causing random 200–500ms spikes. NetBoost disables this at the driver registry level:
+### Stable Ping Guard — Read-Only Session Monitoring
+
+When game detection finds VALORANT or CS2 and Guard is enabled, NetBoost starts a metric-only session:
+
+- Learns a per-session baseline from successful probes instead of using one fixed good-ping threshold.
+- Reports transitions into and out of repeated spike, sustained probe-loss, and endpoint-unavailable states.
+- Emits one event when a state changes; it does not repeat the same alert for every bad sample.
+- Resets its baseline when the monitored endpoint changes.
+- Makes no registry, DNS, service, QoS, adapter, process-priority, or power-plan changes.
+
+An unavailable endpoint means only that the monitored address did not answer ping; it does not prove game packet loss. Stable Ping Guard observes symptoms. It does not claim to fix them.
+
+### 📶 Wi-Fi Optimizer — Manual Experiments
+
+The Wi-Fi tab contains optional Intel-adapter experiments. Stable Ping Guard does not apply them, and driver changes can require an adapter restart or briefly disconnect the link. Test one setting at a time outside a match.
 
 Stable Ping Mode for VALORANT and CS2 is monitoring-only by default. Wi-Fi, TCP, DNS, service, and FPS tweaks stay manual so NetBoost does not destabilize the adapter automatically.
 
-| Tweak | Effect |
-|-------|--------|
-| Disable Large Send Offload | Reduces NIC packet-batching latency spikes |
-| Disable Interrupt Moderation | Delivers packets more immediately, with a small CPU trade-off |
-| Disable Power Saving (`PowerSavingMode=0`) | Eliminates random ping spikes |
-| Minimize Roaming Aggressiveness (`RoamAggressiveness=0`) | Advanced/manual only; reduces roaming scans, but can delay AP handoff |
-| Prefer 6 GHz Band (`RoamingPreferredBandType=3`) | Advanced/manual only; useful only if 6 GHz is stable and strong |
-| Max TX Power (`IbssTxPower=100`) | Stronger signal, fewer retransmits |
-| Disable Background BSS Scanning | Advanced/manual only; test per router environment |
+| Tweak | Scope / caveat |
+|-------|----------------|
+| Disable Large Send Offload | Manual driver experiment; no guaranteed game-ping benefit |
+| Disable Interrupt Moderation | Trades possible driver latency for higher CPU interrupt load |
+| Disable Power Saving (`PowerSavingMode=0`) | Manual driver setting; may increase power use |
+| Minimize Roaming Aggressiveness (`RoamAggressiveness=0`) | Can delay handoff to a better access point |
+| Prefer 6 GHz Band (`RoamingPreferredBandType=3`) | Useful only with a strong, stable 6 GHz link; may reconnect |
+| Max TX Power (`IbssTxPower=100`) | Environment-dependent radio setting |
+| Disable Background BSS Scanning | Stationary-use experiment; can impair roaming |
 
 ### 🎯 FPS Booster
 | Tweak | Effect |
@@ -66,35 +79,38 @@ For VALORANT/CS2 Stable Ping Mode, TCP, DNS, service controls, and Wi-Fi driver 
 
 - **TCP tweaks** (`TCPNoDelay`, `TcpAckFrequency`, window scaling) are system-wide TCP changes and do not target VALORANT's UDP gameplay traffic.
 - **DNS switch** to Cloudflare (1.1.1.1), Google (8.8.8.8), Quad9 (9.9.9.9), or OpenDNS. DNS can improve lookup speed, but it does not stabilize packets after a match connection is established.
-- **DSCP QoS marking** — marks game traffic as Expedited Forwarding (DSCP 46)
+- **DSCP QoS marking** is a manual experiment. It marks outbound traffic only and helps only when network equipment honors that marking.
 
 ### 🔇 Background Killer
 - Manual advanced option to pause **Windows Update**, **OneDrive**, **BITS**, or telemetry during a session
 - Suspends **SearchIndexer**, deprioritizes browsers
-- Everything **auto-restored** when game exits
+- Manual changes use the normal backup/restore path; Stable Ping Guard never invokes them
 
 ### 📊 Live Monitor
-- Real-time ping/jitter/packet loss graph (PyQtGraph, 60s rolling window)
+- Real-time ping/jitter/probe-loss graph (PyQtGraph, 60s rolling window)
+- Stable Ping Guard status shows learning, stable, degraded, or endpoint-unavailable state
+- Transition-only event messages always state that no settings were changed
 - Dashboard badges update live every ~500ms — shows "--" when offline instead of a false 0.0
 - Free RAM badge refreshes every 5 seconds; game processes highlighted green in Bandwidth tab
 - Wi-Fi **Test Latency** button runs async (no UI freeze) and shows Before → After ms
 - Auto game detection — activates in **<1.5 seconds** of game launch
-- System tray: grey (idle) → yellow (game detected) → green (optimized)
+- System tray: grey (idle) → yellow (game detected) → green (Game Mode active)
 
 ### 🗺️ Route Analyzer
-Diagnoses which network hop is causing mid-match ping spikes — without needing a VPN:
+
+Endpoint discovery may suggest a candidate address, but traceroute always remains manual. Click **Trace Route** only when you want to run it. Traceroute results are diagnostic clues, not proof that one displayed hop caused a spike.
 
 | Feature | Detail |
 |---------|--------|
-| **Auto server detection** | Reads live connections of the game process to find its server IP |
-| **Ping re-targeting** | Once game server IP is found, the Dashboard ping monitor switches from 1.1.1.1 to the actual game server — showing real in-game latency |
+| **Endpoint candidate detection** | Reads visible game-process connections and proposes a candidate IP |
+| **Ping re-targeting** | A discovered candidate can become the monitored ping endpoint; ICMP latency may differ from in-game traffic |
 | **Live hop table** | Populates row-by-row as `tracert` streams output |
-| **Bottleneck highlighting** | Hops with >15ms jump from previous amber; timeouts red |
-| **Summary line** | Reports exact hop number and latency delta for each bottleneck |
+| **Bottleneck highlighting** | Marks observed hop-to-hop deltas as clues; timeouts may mean ICMP filtering |
+| **Manual trace** | Discovery never starts `tracert` automatically |
 | **Manual IP fallback** | Enter any target IP if auto-detection doesn't find the server |
 
-### 🩺 Settings Health Monitor
-NetBoost actively watches for signs that your applied settings are causing problems:
+### 🩺 Manual Settings Health Monitor
+Outside a VALORANT/CS2 Guard session, NetBoost can show warnings related to manually applied settings. Guard sessions bypass mutation recommendations.
 
 | What it detects | How |
 |----------------|-----|
@@ -106,19 +122,20 @@ NetBoost actively watches for signs that your applied settings are causing probl
 | **Quick-disable** | Alert rows include a `[Disable <setting>]` button — one click unchecks the culprit without leaving the Monitor tab |
 | **LSO apply failure** | If the Intel Wi-Fi adapter key can't be found, a warning toast fires instead of silently showing ✓ Applied |
 
-### Adaptive Advisor
-Adaptive Advisor turns live network telemetry into safe, reviewable recommendations:
+### Stable Ping Guard Events
 
-| Signal | Recommendation |
-|--------|----------------|
-| Sustained packet loss | Try a DNS provider switch through the normal Optimizer path |
-| Repeated ping spikes | Disable LSO and interrupt moderation on the Wi-Fi adapter |
-| Background contention | Pause Windows Update, BITS, and telemetry services |
+For VALORANT and CS2, telemetry produces observations, not DNS, Wi-Fi, or service-change recommendations:
 
-Recommendations appear in the Monitor tab with **Apply** and **Dismiss** actions. Nothing is changed until you approve it.
+| Transition | Meaning |
+|------------|---------|
+| Spike burst starts / clears | Recent replies moved unusually far above the learned session baseline, then recovered |
+| Probe-loss burst starts / clears | Recent ping timeouts rose materially above the session baseline, then recovered |
+| Endpoint unavailable / available | The monitored address stopped answering repeated probes, then replied again |
+
+Events contain metrics only. They have no Apply action and no settings payload.
 
 ### 🛡️ Crash-Safe
-All changes tracked in an atomic state file. If NetBoost crashes mid-session, it **automatically restores your original settings** on next launch.
+Manual optimizer changes are tracked for restoration. Stable Ping Guard itself has nothing to restore because it makes no system changes.
 
 ### ✨ Visual Feedback
 - Apply buttons flash **green ✓** on success and **red ✗** on error, then revert — no silent failures
@@ -178,11 +195,12 @@ Output: `dist/main.exe` → rename to `NetBoost.exe`
 
 ## Usage Guide
 
-1. **Profiles tab** - load `VALORANT Stable Ping`, `CS2 Stable Ping`, or `Gaming` for monitoring-focused defaults.
-2. **Dashboard** - toggle Game Mode ON. With no game running, it is armed but does not change Windows settings.
-3. **Launch VALORANT or CS2** - NetBoost monitors the session without changing Wi-Fi registry values automatically.
-4. **Monitor tab** - watch ping, jitter, loss, and any health recommendations.
-5. **Advanced manual tuning** - test Wi-Fi, TCP, DNS, service, FPS, roaming, or 6 GHz options one at a time only if monitoring shows a reason.
+1. **Settings** - leave Stable Ping Guard enabled; it is on by default.
+2. **Dashboard** - leave Game Mode off if you want monitoring only.
+3. **Launch VALORANT or CS2** - game detection starts Guard without applying optimizer settings.
+4. **Monitor tab** - let Guard learn its relative baseline, then watch transition-only spike, probe-loss, and availability events.
+5. **Route Analyzer** - run traceroute manually if you want route clues.
+6. **Advanced manual tuning** - optional and separate from Guard; test one change at a time outside a match.
 
 After setup, just launch the game. NetBoost keeps the automatic path monitoring-only; driver and system tweaks stay manual.
 
@@ -261,10 +279,10 @@ netboost/
 
 ## How It Works
 
-### The Wi-Fi Spike Fix (Most Important)
-Intel's AX211 driver uses aggressive power saving by default — it parks the radio between packets to save battery. This causes 200–500ms spikes whenever a packet arrives after a brief idle period. NetBoost writes directly to the driver's registry key under `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-...}` to disable this behavior while the app is running.
+### Stable Ping Guard
+Game detection starts a read-only Guard for VALORANT and CS2. Successful ICMP replies establish a per-endpoint median baseline. Recent samples are compared with that baseline for relative spike and probe-loss transitions. A host switch resets the baseline, and game exit clears the session.
 
-Recent Intel drivers expose some adapter settings under newer registry keywords such as `RoamingPreferredBandType`, `IbssTxPower`, `ThroughputBoosterEnabled`, and `MIMOPowerSaveMode`. NetBoost handles those current names and keeps legacy keyword fallbacks for older driver packages.
+Wi-Fi driver writes remain optional manual experiments. They are not part of Guard and are not presented as a universal spike fix.
 
 ### P-Core Affinity
 The i7-13650HX has 6 Performance cores (threads 0–11) and 8 Efficiency cores (threads 12–19). Windows sometimes schedules game threads on E-cores, causing stutters. NetBoost uses `SetProcessAffinityMask` to pin the game process to P-cores only (`0x0FFF`).
@@ -279,10 +297,10 @@ Before every destructive operation, the original value is written to `%APPDATA%\
 
 ## Safety
 
-- **No kernel drivers** — all tweaks use documented Windows APIs (registry, netsh, win32service)
-- **Anti-cheat safe** — only uses `SetPriorityClass` and `SetProcessAffinityMask`, no process injection
-- **Auto-restore on exit** — every change is reversed cleanly when the app closes
-- **Crash recovery** — atomic state file ensures nothing stays modified after a crash
+- **Guard is read-only** — it records metrics and emits transition events only
+- **No process injection or NetBoost kernel driver**
+- **Manual tools are separate** — they can write registry values, control services, or restart an adapter
+- **Recovery is best effort** — test manual changes outside a match and keep a manual restore path
 
 ---
 

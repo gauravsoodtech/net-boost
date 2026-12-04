@@ -85,7 +85,7 @@ def _write_reg_dword(subkey: str, value_name: str, value: int) -> None:
     logger.info("system_tweaks: HKLM\\%s\\%s = 0x%X", subkey, value_name, value)
 
 
-def _delete_reg_value(subkey: str, value_name: str) -> None:
+def _delete_reg_value(subkey: str, value_name: str) -> bool:
     """Delete *value_name* under HKLM\\*subkey*; silent if absent."""
     try:
         with winreg.OpenKey(
@@ -95,10 +95,12 @@ def _delete_reg_value(subkey: str, value_name: str) -> None:
             winreg.KEY_SET_VALUE,
         ) as key:
             winreg.DeleteValue(key, value_name)
+        return True
     except FileNotFoundError:
-        pass
+        return True
     except OSError as exc:
         logger.warning("system_tweaks: cannot delete HKLM\\%s\\%s: %s", subkey, value_name, exc)
+        return False
 
 
 def _enum_subkeys(subkey: str) -> list[str]:
@@ -232,19 +234,23 @@ def apply_msi_mode_all() -> dict:
     return backup
 
 
-def restore_msi_mode(backup: dict) -> None:
+def restore_msi_mode(backup: dict) -> bool:
     """Reverse ``apply_msi_mode_all`` using the captured prior values."""
     values = (backup or {}).get("values") or {}
     if not values:
-        return
+        return True
+    ok = True
     for msi_subkey, prior in values.items():
         try:
             if prior == MSI_SENTINEL_ABSENT:
-                _delete_reg_value(msi_subkey, MSI_VALUE_NAME)
+                if _delete_reg_value(msi_subkey, MSI_VALUE_NAME) is False:
+                    ok = False
             else:
                 _write_reg_dword(msi_subkey, MSI_VALUE_NAME, int(prior))
         except (OSError, TypeError, ValueError) as exc:
+            ok = False
             logger.warning("system_tweaks: MSI restore failed for %s: %s", msi_subkey, exc)
+    return ok
 
 
 # ---------------------------------------------------------------------------
@@ -290,7 +296,7 @@ def disable_ndu_service() -> dict:
     return backup
 
 
-def restore_ndu_service(backup: dict) -> None:
+def restore_ndu_service(backup: dict) -> bool:
     """Reverse ``disable_ndu_service`` using the captured prior Start value."""
     prior = (backup or {}).get("start")
     if prior is None:
@@ -312,6 +318,7 @@ def restore_ndu_service(backup: dict) -> None:
         logger.info("system_tweaks: NDU service restored to start=%s.", target)
     else:
         logger.warning("system_tweaks: NDU restore (start=%s) failed: %s", target, err)
+    return ok
 
 
 # ---------------------------------------------------------------------------
@@ -339,13 +346,14 @@ def disable_network_throttling() -> dict:
     return backup
 
 
-def restore_network_throttling(backup: dict) -> None:
+def restore_network_throttling(backup: dict) -> bool:
     """Reverse ``disable_network_throttling`` using the captured prior value."""
     prior = (backup or {}).get("prev_value")
     if prior is None:
-        _delete_reg_value(THROTTLING_REG_PATH, THROTTLING_VALUE_NAME)
-        return
+        return _delete_reg_value(THROTTLING_REG_PATH, THROTTLING_VALUE_NAME) is not False
     try:
         _write_reg_dword(THROTTLING_REG_PATH, THROTTLING_VALUE_NAME, int(prior))
+        return True
     except (OSError, TypeError, ValueError) as exc:
         logger.warning("system_tweaks: NetworkThrottlingIndex restore failed: %s", exc)
+        return False

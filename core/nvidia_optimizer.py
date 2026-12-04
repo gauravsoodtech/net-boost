@@ -75,26 +75,29 @@ def _write_reg(hive: int, subkey: str, value_name: str, value: int) -> None:
         raise
 
 
-def _delete_reg(hive: int, subkey: str, value_name: str) -> None:
+def _delete_reg(hive: int, subkey: str, value_name: str) -> bool:
     """Delete *value_name* from *hive*\\*subkey*, ignoring absence."""
     try:
         with winreg.OpenKey(hive, subkey, 0, winreg.KEY_SET_VALUE) as key:
             winreg.DeleteValue(key, value_name)
+        return True
     except FileNotFoundError:
-        pass
+        return True
     except OSError as exc:
         logger.warning("nvidia_optimizer: delete %s: %s", value_name, exc)
+        return False
 
 
-def _restore_value(hive: int, subkey: str, value_name: str, original) -> None:
+def _restore_value(hive: int, subkey: str, value_name: str, original) -> bool:
     """Restore *original* value or delete the registry entry if it was absent."""
     if original is None:
-        _delete_reg(hive, subkey, value_name)
+        return _delete_reg(hive, subkey, value_name) is not False
     else:
         try:
             _write_reg(hive, subkey, value_name, int(original))
+            return True
         except (OSError, TypeError, ValueError):
-            pass
+            return False
 
 
 # ---------------------------------------------------------------------------
@@ -276,7 +279,7 @@ def apply(settings: dict) -> dict:
     return backup
 
 
-def restore(backup: dict) -> None:
+def restore(backup: dict) -> bool:
     """
     Restore NVIDIA registry values from *backup* (as returned by :func:`apply`).
 
@@ -284,13 +287,17 @@ def restore(backup: dict) -> None:
     legacy V1 compound-string format (``"hklm:<subkey>:<vname>"`` keys).
     Also disables nvidia-smi persistent mode if it was enabled.
     """
+    ok = True
     # V2 structured format
     for entry in backup.get("_registry", []):
         subkey = entry.get("subkey", "")
         vname = entry.get("value_name", "")
         original = entry.get("original")
         if subkey and vname:
-            _restore_value(winreg.HKEY_LOCAL_MACHINE, subkey, vname, original)
+            if not _restore_value(winreg.HKEY_LOCAL_MACHINE, subkey, vname, original):
+                ok = False
+        else:
+            ok = False
 
     # Legacy V1 compound-string format (for state.json compatibility)
     for compound_key, original in backup.items():
@@ -302,16 +309,19 @@ def restore(backup: dict) -> None:
         if len(parts) != 3:
             continue
         _, subkey, vname = parts
-        _restore_value(winreg.HKEY_LOCAL_MACHINE, subkey, vname, original)
+        if not _restore_value(winreg.HKEY_LOCAL_MACHINE, subkey, vname, original):
+            ok = False
 
     if backup.get("_nvidia_smi_pm_applied"):
         try:
             run_nvidia_smi(["-pm", "0"])
             logger.info("nvidia_optimizer: nvidia-smi persistent mode disabled.")
         except Exception as exc:
+            ok = False
             logger.warning("nvidia_optimizer: nvidia-smi -pm 0 failed: %s", exc)
 
-    logger.info("nvidia_optimizer: restore() complete.")
+    logger.info("nvidia_optimizer: restore() complete (ok=%s).", ok)
+    return ok
 
 
 # ---------------------------------------------------------------------------
@@ -324,5 +334,5 @@ class NvidiaOptimizer:
     def apply(self, settings: dict) -> dict:
         return apply(settings)
 
-    def restore(self, backup: dict) -> None:
-        restore(backup)
+    def restore(self, backup: dict) -> bool:
+        return restore(backup)

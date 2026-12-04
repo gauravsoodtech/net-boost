@@ -1,225 +1,142 @@
 # How to Use NetBoost
 
+## Safe Default
+
+Stable Ping Guard is enabled by default for VALORANT and CS2. It is read-only:
+
+- Learns a relative latency baseline for each game session and monitored endpoint.
+- Reports state transitions for repeated spikes, probe-loss bursts, and endpoint availability.
+- Makes no DNS, Wi-Fi, registry, service, driver, QoS, process-priority, or power-plan changes.
+- Does not need Game Mode to be enabled.
+
+Guard observes network symptoms. It does not stabilize ping, lower ISP or server latency, or prove that a particular Windows setting caused a spike.
+
+Manual optimizer tabs remain available, but they are separate from Guard and can change the PC.
+
 ---
 
-## Running the App
+## Run NetBoost
 
-```bash
+```powershell
 cd path\to\netboost
 python main.py
 ```
 
-A **UAC prompt** will appear — click **Yes**. NetBoost needs admin rights to modify network and system settings.
+The app currently requests administrator access because its manual optimizer tools need it. Stable Ping Guard still follows the read-only path.
 
-Once open, it lives in your **system tray** (bottom-right of taskbar). Closing the window doesn't quit it — it hides to tray. To fully quit, right-click the tray icon → **Quit NetBoost**.
-
----
-
-## First Time Setup — Do This In Order
-
-### 1. Wi-Fi Tab ← Start Here (Biggest Impact)
-
-This is the most important tab. The Intel Wi-Fi adapter power-saves aggressively by default, causing random 200–500ms ping spikes. This tab fixes that at the driver level.
-
-| Toggle | What it does |
-|--------|-------------|
-| **Disable Large Send Offload (LSO)** | Stops NIC packet batching that can cause in-game ping bursts |
-| **Disable Interrupt Moderation** | Delivers packets more immediately, with slightly higher CPU usage |
-| **Disable Power Saving** | Stops Wi-Fi from sleeping between packets — eliminates random ping spikes |
-| **Minimize Roaming Aggressiveness** | Advanced/manual only; sets the Intel driver to its lowest roaming level |
-| **Maximum TX Power** | Sets the Intel driver to maximum transmit power for a stronger link |
-| **Disable Background BSS Scanning** | Advanced/manual only; test per router environment |
-| **Prefer 6 GHz Band** | Advanced/manual only; use only if 6 GHz is stable and strong |
-| **Throughput Booster** | Throughput setting, not a Stable Ping setting |
-| **Disable MIMO Power Saving** | Keeps all antenna chains active instead of powering some off to save battery |
-
-Stable Ping default: LSO off, Interrupt Moderation off, Power Saving off, and Maximum TX Power on. Leave the advanced Wi-Fi options off until monitoring shows a reason to test them one at a time.
-
-NetBoost supports the current Intel AX211 driver keywords (`RoamingPreferredBandType`, `IbssTxPower`, `ThroughputBoosterEnabled`, `MIMOPowerSaveMode`) and keeps legacy keyword fallbacks for older driver packages.
+Closing the window hides NetBoost in the system tray. To exit fully, right-click the tray icon and choose **Quit NetBoost**.
 
 ---
 
-### 2. Optimizer Tab
+## Recommended VALORANT / CS2 Workflow
 
-Fixes low-level TCP behavior and frees up bandwidth by pausing background services.
+1. Open **Settings**.
+2. Leave **Stable Ping Guard - detect relative spikes/loss (no system changes)** enabled. This is the default.
+3. Leave **Game Mode** off if you want monitoring only.
+4. Launch VALORANT or CS2.
+5. NetBoost detects the process and starts Guard automatically.
+6. Wait while the Dashboard shows **Learning baseline**. Guard needs successful replies before judging changes relative to that session.
+7. Play normally and review Guard state or transition events in the Dashboard and Monitor tab.
+8. If you want route clues, open Route Analyzer and click **Trace Route** manually.
+9. When the game exits, Guard clears the session baseline and returns to waiting.
 
-**TCP Optimization**
-
-| Toggle | What it does |
-|--------|-------------|
-| **Disable Nagle's Algorithm** | Sends packets immediately instead of batching small ones — reduces latency |
-| **TCP Acknowledgement Frequency=1** | Sends ACK for every packet instead of waiting — removes delayed ACK latency |
-| **Enable TCP Window Scaling** | Allows larger TCP windows — better throughput on fast connections |
-
-**DNS**
-
-| Setting | What it does |
-|---------|-------------|
-| **Switch DNS Provider** | Replaces your ISP's slow DNS with a faster one |
-| **Cloudflare (1.1.1.1)** | Fastest DNS globally — recommended |
-| **Google (8.8.8.8)** | Reliable, slightly slower than Cloudflare |
-| **Quad9 (9.9.9.9)** | Privacy-focused, blocks malicious domains |
-| **Custom** | Enter your own DNS server IPs |
-
-**Service Management**
-
-| Toggle | What it does |
-|--------|-------------|
-| **Pause Windows Update** | Stops WU from downloading updates and eating bandwidth mid-game |
-| **Pause OneDrive Sync** | Stops OneDrive from uploading files while you're gaming |
-| **Pause BITS** | Stops Background Intelligent Transfer Service (used by WU and others to download in background) |
-
-**RAM Optimizer**
-
-| Button | What it does |
-|--------|-------------|
-| **Free RAM Now** | Forces background apps out of RAM so your game gets more memory |
-
-For VALORANT/CS2 Stable Ping Mode, leave Wi-Fi, TCP, DNS, and service toggles off by default. Use these tabs manually when monitoring shows a specific reason, and test one setting at a time.
+No Apply action is needed for this workflow, and no optimizer settings are auto-applied.
 
 ---
 
-### 3. FPS Boost Tab
+## Guard States
 
-Reduces frame time variance (stutters) and gives your game maximum CPU/GPU headroom.
+| State | Meaning |
+|-------|---------|
+| **Waiting** | No supported game session is active, or Guard is disabled |
+| **Learning baseline** | Guard is collecting enough successful probes for this endpoint |
+| **Stable** | Recent probes remain within the learned session pattern |
+| **Degraded** | Guard entered a relative spike-burst or probe-loss state |
+| **Endpoint unavailable** | The monitored address stopped answering repeated ping probes |
 
-**CPU Optimization**
+Endpoint unavailable does not prove that the game disconnected or lost gameplay packets. Some servers filter or deprioritize ICMP ping.
 
-| Toggle | What it does |
-|--------|-------------|
-| **Ultimate Performance Power Plan** | Switches Windows to max performance power plan — no CPU throttling |
-| **P-Core Affinity (Cores 0–11)** | Pins your game to performance cores only (i7-13650HX has 6P + 8E cores — games run much better on P-cores) |
-| **Force 0.5ms Timer Resolution** | Reduces Windows system timer from 15.6ms to 0.5ms — smoother, more consistent frame delivery |
+Guard reports transitions only. An event appears when a condition starts, changes type, or clears; it does not repeat the same warning for every bad sample.
 
-**GPU Optimization**
-
-| Toggle | What it does |
-|--------|-------------|
-| **NVIDIA Maximum Performance Mode** | Forces GPU to stay at max clock speed instead of scaling down between frames |
-| **Ultra Low Latency Mode** | Minimizes the GPU render queue — frames submitted just before the GPU needs them (reduces input lag) |
-| **Disable Hardware-Accelerated GPU Scheduling** | Turns off HAGS which can cause frame time spikes on some driver versions |
-
-**Windows Optimization**
-
-| Toggle | What it does |
-|--------|-------------|
-| **Disable Xbox Game DVR** | Stops Windows from recording your gameplay in the background — frees GPU |
-| **Disable Fullscreen Optimizations** | Forces true exclusive fullscreen — lower latency, no DWM compositor overhead |
-| **Disable Visual Effects & Animations** | Turns off window shadows, animations, transparency — frees CPU/GPU for your game |
-| **Disable SysMain (Superfetch)** | Stops Windows from pre-loading apps into RAM — reduces background disk/memory activity |
-
-→ Enable all → Click **Apply FPS Boost**
+If the monitored endpoint changes, Guard discards the old baseline and learns a new one. This prevents readings from two different hosts being compared as if they were one connection.
 
 ---
 
-### 4. Dashboard Tab
+## Dashboard and Monitor
 
-Your main control panel. For VALORANT, load the stable profile once, arm Game Mode, and launch the game.
+The Dashboard shows:
 
-| Element | What it does |
-|---------|-------------|
-| **Game Mode toggle** | Arms the game-session profile; VALORANT applies only the stable Wi-Fi latency bundle automatically |
-| **Detected Game** | Shows the game NetBoost has detected running (updates within 1.5 seconds of launch) |
-| **Active Profile** | Shows which settings profile is currently loaded |
-| **Ping / Jitter / Loss badges** | Live stats from the ping monitor |
-| **RAM Freed** | Shows how much RAM was freed by the RAM optimizer |
-| **Battery Warning** | Appears when you're on battery — laptop throttles on battery, plug in for best results |
+- Detected game
+- Current ping endpoint
+- Ping, jitter, and probe-loss statistics
+- Stable Ping Guard state and baseline detail
 
-→ Toggle **Game Mode ON** → launch your game → NetBoost auto-applies everything
+The Monitor tab shows the rolling graph and event history. Treat these values as ICMP monitoring data, not an exact copy of the latency reported inside VALORANT or CS2.
+
+Guard events contain metrics only. They do not recommend or apply DNS changes, Wi-Fi driver changes, LSO or interrupt-moderation changes, or service stops.
 
 ---
 
-### 5. Monitor Tab
+## Route Analyzer
 
-Live graph of your network performance. Useful to confirm the Wi-Fi fix actually worked.
+Game detection can produce an endpoint candidate. A candidate may be a game, control, authentication, or telemetry endpoint, so NetBoost does not claim it is always the active match server.
 
-| Element | What it does |
-|---------|-------------|
-| **Ping Host** | The server being pinged (default: 1.1.1.1 — Cloudflare). Change to your game server IP for more relevant data |
-| **Blue line** | Current ping in ms |
-| **Orange dashed line** | Jitter (how much ping varies between readings) |
-| **Red fill (bottom graph)** | Packet loss % |
-| **Min / Avg / Max** | Stats across the current session |
+Traceroute never starts automatically:
 
-→ Keep this open the first time you game after applying Wi-Fi fixes — watch the spikes disappear
+1. Open **Route Analyzer**.
+2. Review or enter the target IP.
+3. Click **Trace Route**.
+
+Displayed hop deltas and timeouts are diagnostic clues. Routers can filter or deprioritize traceroute probes, so one highlighted hop does not prove the location of a fault.
 
 ---
 
-### 6. Bandwidth Tab
+## Game Mode and Profiles
 
-Shows all running processes with their CPU/memory usage and lets you manually control priorities.
+The built-in VALORANT Stable Ping, CS2 Stable Ping, and Gaming profiles are monitoring-focused. For VALORANT and CS2, the automatic stable-ping plan applies no Wi-Fi, TCP, DNS, service, FPS, or DSCP changes.
 
-| Element | What it does |
-|---------|-------------|
-| **Process list** | All running user-space processes with live CPU% and memory usage |
-| **Priority dropdown** | Change a process's CPU priority (High = more CPU time, Idle = almost none) |
-| **Suspend / Resume** | Freeze a process entirely — it uses zero CPU/RAM until resumed |
-| **Refresh button** | Update the process list |
+Stable Ping Guard starts from supported-game detection when its Settings option is enabled. The Dashboard Game Mode toggle is not required for Guard.
 
-→ Use this to manually suspend anything hogging resources that Background Killer didn't catch
+Do not enable **Auto-enable Game Mode on game detect** expecting lower ping. It does not turn Guard into an optimizer and does not make ISP or server routes faster.
 
 ---
 
-### 7. Profiles Tab
+## Manual Tools
 
-Save and switch between different settings configurations.
+These areas are outside Stable Ping Guard:
 
-| Element | What it does |
-|---------|-------------|
-| **New** | Create a blank profile |
-| **Duplicate** | Copy current profile as a starting point |
-| **Delete** | Remove a profile |
-| **Import / Export** | Share profiles as JSON files |
-| **Load Profile** | Apply all settings from the selected profile |
-| **Set as Active** | Mark a profile as the default |
+| Area | Possible system effect |
+|------|------------------------|
+| **Wi-Fi** | Writes driver properties and may require an adapter restart or brief disconnect |
+| **Optimizer** | Can change TCP, DNS, services, and system settings |
+| **FPS Boost** | Can change power, affinity, timer, Windows, or GPU settings |
+| **Bandwidth** | Can change process priority or suspend a selected process |
 
-**Built-in profiles:**
-- `VALORANT Stable Ping` - monitoring-focused VALORANT profile.
-- `CS2 Stable Ping` - monitoring-focused CS2 profile.
-- `Gaming` - monitoring-focused defaults for general use.
-- `Work` - TCP/DNS-oriented profile for non-gaming use.
-- `Default` - everything OFF (clean baseline).
+Use manual tools only when you understand the specific change. Test one change at a time, outside a competitive match, and keep a restore path. Results are hardware- and network-dependent; no manual toggle guarantees more stable ping.
 
 ---
 
-### 8. Settings Tab
+## What Guard Cannot Fix
 
-One-time configuration for how NetBoost behaves.
+Stable Ping Guard cannot:
 
-| Setting | What it does |
-|---------|-------------|
-| **Start with Windows** | NetBoost launches automatically on boot |
-| **Start minimized to tray** | Starts hidden — no window on boot, just tray icon |
-| **Auto-enable Game Mode on game detect** | Automatically activates all optimizations the moment a game is detected — fully hands-free |
-| **Ping interval (ms)** | How often the ping monitor pings (default 500ms = twice per second) |
-| **Process poll interval (ms)** | How often NetBoost checks for new game processes (default 1500ms) |
-| **Game List Editor** | Add or remove game executables for auto-detection |
+- Shorten physical distance to a game server
+- Change ISP peering or upstream routing
+- Repair a congested or faulty router, modem, access point, or ISP link
+- Force a server to answer ICMP
+- Guarantee that game traffic follows the same behavior as ping probes
+- Stabilize a connection merely by remaining open
 
-→ Enable all 3 startup options for a fully automatic experience
+Its job is narrower: learn what is normal for the current session, record meaningful changes, and avoid risky automatic fixes.
 
 ---
 
-## Day-to-Day Usage (After Setup)
-
-Once everything is configured:
-
-1. Windows boots → NetBoost starts silently in tray
-2. You launch Valorant / CS2 / any game
-3. NetBoost detects it within 1.5 seconds
-4. All optimizations activate automatically
-5. Tray icon turns **green**
-6. You play with lower ping and better FPS
-7. Game closes → everything restored automatically
-8. Tray icon turns **grey**
-
-No manual steps needed after the first-time setup.
-
----
-
-## Tray Icon Colors
+## Tray Colors
 
 | Color | Meaning |
 |-------|---------|
-| ⚫ Grey | Idle — no game running, Game Mode off |
-| 🟡 Yellow | Game detected but Game Mode is off |
-| 🟢 Green | Game Mode active — all optimizations running |
+| Grey | Idle or no game detected |
+| Yellow | Game detected while Game Mode is off |
+| Green | Game Mode is active |
+
+Green means Game Mode state, not proof that ping was optimized or improved.

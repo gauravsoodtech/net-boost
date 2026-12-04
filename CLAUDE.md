@@ -1,5 +1,10 @@
 # CLAUDE.md — NetBoost Developer Guide
 
+> **Current handoff (unfinished):** Read
+> [`docs/netboost-stable-ping-handoff.md`](docs/netboost-stable-ping-handoff.md)
+> before continuing. Stable Ping Guard is implemented, but the last restoration
+> hardening changes still need a full-suite rerun and final safety review.
+
 This file provides guidance to Claude Code when working with the NetBoost codebase.
 
 ## Project Overview
@@ -514,7 +519,7 @@ All profile fields and their canonical keys (as of current schema):
 - `force_msi_mode` writes `MSISupported=1` under each matched PCI device's `Device Parameters\Interrupt Management\MessageSignaledInterruptProperties` subkey — **requires reboot**. May fail with `PermissionError` on hardened systems (Enum subtree wants SYSTEM access); `apply_msi_mode_all()` then sets `backup["_access_denied"] = True` and `_apply_optimizer` surfaces it as a separate amber toast
 - `disable_ndu` runs `sc.exe config Ndu start=disabled` and reads the prior `Start` DWORD into backup so restore returns the real prior value (not a hard-coded default) — **requires reboot** to unload the kernel driver; Task Manager → App History → Network usage shows zeros until restored
 - MSI / NDU / throttling backups live under `msi_backup`, `ndu_backup`, `throttling_backup` in `state.json` and are picked up by `_BACKUP_DICT_KEYS` in `state_guard.py`. `_restore_entry` dispatches each to the matching `system_tweaks.restore_*` function, mirroring the wifi / nvidia / fps restore blocks above it
-- Stable-ping Game Mode (`core/stable_ping_policy.py`) is **Wi-Fi-only for both games**. `build_game_mode_plan` returns only a `wifi` section — Valorant and CS2 both get the same conservative 4-key subset (`CS2_WIFI_ENABLED_KEYS == VALORANT_WIFI_ENABLED_KEYS`); `disable_mimo_power_save` and `disable_bss_scan` are manual-only toggles, not part of either auto plan. FPS Booster, Optimizer (background killer / TCP / DNS / `system_tweaks`), and per-app DSCP QoS are **never** auto-applied for stable-ping games — they caused stutter/thermal-throttle/confusion and stay manual (tabs + profiles). MainWindow DSCP plumbing (`_apply_game_mode_dscp`, `_game_mode_dscp_policy`, deactivate teardown) stays as defensive cleanup but is no longer reached by the plan. The `CS2 Stable Ping` seed profile in `profile_manager.py` is likewise Wi-Fi-only
+- Stable-ping policy (`core/stable_ping_policy.py`) is monitoring-only for VALORANT and CS2: `build_game_mode_plan` returns an empty dict for both games, so Game Mode auto-applies no Wi-Fi, FPS, Optimizer, background-service, TCP, DNS, system-tweak, or DSCP section. `StablePingGuard` is separate from Game Mode, starts from supported-game detection when enabled, learns a per-session relative baseline, emits metric-only state transitions, and makes no system changes. All mutation tools remain manual.
 
 ## Route Analyzer Tab
 

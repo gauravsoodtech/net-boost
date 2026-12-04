@@ -12,10 +12,33 @@ import logging
 import os
 import tempfile
 import time
+from dataclasses import dataclass
 
 import psutil
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class RestoreFailure:
+    """One restoration step that could not confirm the prior state."""
+
+    section: str
+    target: str
+    error: str
+
+
+@dataclass(frozen=True)
+class RestoreReport:
+    """Aggregate result for a best-effort restoration pass."""
+
+    failures: tuple[RestoreFailure, ...] = ()
+    state_retained: bool = False
+    attempted_entries: int = 0
+
+    @property
+    def ok(self) -> bool:
+        return not self.failures and not self.state_retained
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -135,15 +158,17 @@ def _snapshot_from_flat(state: dict, ts: float) -> dict:
     return snapshot
 
 
-def clear() -> None:
-    """Delete the persisted state file."""
+def clear() -> bool:
+    """Delete the persisted state file and report whether it is gone."""
     try:
         os.remove(_STATE_FILE)
         logger.info("State file cleared.")
+        return True
     except FileNotFoundError:
-        pass
+        return True
     except OSError as exc:
         logger.error("Failed to clear state file: %s", exc)
+        return False
 
 
 def check_and_heal() -> bool:
@@ -173,8 +198,14 @@ def check_and_heal() -> bool:
         "Previous NetBoost PID %d is dead; orphaned optimisations detected — healing …",
         prev_pid,
     )
-    restore_all(state=state)
-    return True
+    report = restore_all(state=state)
+    if not report.ok:
+        logger.error(
+            "Crash recovery incomplete; %d failure(s), state retained=%s.",
+            len(report.failures),
+            report.state_retained,
+        )
+    return report.ok
 
 
 def _wifi_backup_requires_restart(backup: dict) -> bool:
@@ -192,35 +223,58 @@ def _restore_entry(entry: dict) -> dict:
     individually try/except guarded so a failure in one does not block the
     others.
     """
-    result = {"wifi_restart_required": False, "wifi_driver_desc": None}
+    result = {
+        "wifi_restart_required": False,
+        "wifi_driver_desc": None,
+        "failures": [],
+    }
+
+    def fail(section: str, target: object, error: object) -> None:
+        failure = RestoreFailure(section, str(target), str(error))
+        result["failures"].append(failure)
+        logger.error(
+            "restore_all: %s restore failed for %s: %s",
+            section,
+            target,
+            error,
+        )
+
+    def require_confirmation(section: str, target: object, outcome: object) -> None:
+        # Production restore APIs return bool.  ``None`` remains accepted for
+        # legacy/mocked implementations that signal failure by raising.
+        if outcome is False:
+            fail(section, target, "restore did not confirm success")
 
     dns_backup = entry.get("dns_backup") or {}
     if dns_backup:
         try:
             from core import dns_optimizer  # type: ignore[import]
-            dns_optimizer.restore(dns_backup)
+            outcome = dns_optimizer.restore(dns_backup)
+            require_confirmation("DNS", dns_backup.get("adapter", "adapter"), outcome)
             logger.info("restore_all: DNS restored.")
         except Exception as exc:
-            logger.error("restore_all: DNS restore failed: %s", exc)
+            fail("DNS", dns_backup.get("adapter", "adapter"), exc)
 
     tcp_backup = entry.get("tcp_backup") or {}
     if tcp_backup:
         try:
             from core import tcp_optimizer  # type: ignore[import]
-            tcp_optimizer.restore(tcp_backup)
+            outcome = tcp_optimizer.restore(tcp_backup)
+            require_confirmation("TCP", "registry", outcome)
             logger.info("restore_all: TCP settings restored.")
         except Exception as exc:
-            logger.error("restore_all: TCP restore failed: %s", exc)
+            fail("TCP", "registry", exc)
 
     paused_services: list = entry.get("paused_services") or []
-    if paused_services:
+    for svc in paused_services:
         try:
             from core import background_killer  # type: ignore[import]
-            for svc in paused_services:
-                background_killer.resume_service(svc)
-            logger.info("restore_all: %d service(s) resumed.", len(paused_services))
+            outcome = background_killer.resume_service(svc)
+            require_confirmation("Service", svc, outcome)
+            if outcome is not False:
+                logger.info("restore_all: service %s resumed.", svc)
         except Exception as exc:
-            logger.error("restore_all: Service resume failed: %s", exc)
+            fail("Service", svc, exc)
 
     suspended_pids: list = entry.get("suspended_pids") or []
     for pid in suspended_pids:
@@ -228,80 +282,94 @@ def _restore_entry(entry: dict) -> dict:
             proc = psutil.Process(pid)
             proc.resume()
             logger.info("restore_all: Resumed PID %d.", pid)
-        except (psutil.NoSuchProcess, psutil.AccessDenied) as exc:
-            logger.warning("restore_all: Could not resume PID %d: %s", pid, exc)
+        except psutil.NoSuchProcess:
+            logger.info("restore_all: PID %d no longer exists; resolved.", pid)
+        except psutil.AccessDenied as exc:
+            fail("Process", pid, exc)
+        except Exception as exc:
+            fail("Process", pid, exc)
 
     qos_policies: list = entry.get("qos_policies") or []
-    if qos_policies:
+    for policy in qos_policies:
         try:
             from core import bandwidth_manager  # type: ignore[import]
-            for policy in qos_policies:
-                bandwidth_manager.remove_policy(policy)
-            logger.info("restore_all: %d QoS policy(ies) removed.", len(qos_policies))
+            outcome = bandwidth_manager.remove_policy(policy)
+            require_confirmation("QoS", policy, outcome)
+            logger.info("restore_all: QoS policy %s removed.", policy)
         except Exception as exc:
-            logger.error("restore_all: QoS restore failed: %s", exc)
+            fail("QoS", policy, exc)
 
     wifi_backup = entry.get("wifi_backup") or {}
     if wifi_backup:
         try:
             from core import wifi_optimizer  # type: ignore[import]
-            wifi_optimizer.restore(dict(wifi_backup))
+            outcome = wifi_optimizer.restore(dict(wifi_backup))
+            require_confirmation(
+                "Wi-Fi",
+                wifi_backup.get("_driver_desc", "adapter"),
+                outcome,
+            )
             if _wifi_backup_requires_restart(wifi_backup):
                 result["wifi_restart_required"] = True
                 result["wifi_driver_desc"] = wifi_backup.get("_driver_desc")
             logger.info("restore_all: Wi-Fi settings restored.")
         except Exception as exc:
-            logger.error("restore_all: Wi-Fi restore failed: %s", exc)
+            fail("Wi-Fi", wifi_backup.get("_driver_desc", "adapter"), exc)
 
     nvidia_backup = entry.get("nvidia_backup") or {}
     if nvidia_backup:
         try:
             from core import nvidia_optimizer  # type: ignore[import]
-            nvidia_optimizer.restore(nvidia_backup)
+            outcome = nvidia_optimizer.restore(nvidia_backup)
+            require_confirmation("NVIDIA", "driver settings", outcome)
             logger.info("restore_all: NVIDIA settings restored.")
         except Exception as exc:
-            logger.error("restore_all: NVIDIA restore failed: %s", exc)
+            fail("NVIDIA", "driver settings", exc)
 
     fps_backup = entry.get("fps_backup") or {}
     if fps_backup:
         try:
             from core import fps_booster  # type: ignore[import]
-            fps_booster.restore(fps_backup)
+            outcome = fps_booster.restore(fps_backup)
+            require_confirmation("FPS", "system settings", outcome)
             logger.info("restore_all: FPS tweaks restored.")
         except Exception as exc:
-            logger.error("restore_all: FPS restore failed: %s", exc)
+            fail("FPS", "system settings", exc)
 
     msi_backup = entry.get("msi_backup") or {}
     if msi_backup:
         try:
             from core import system_tweaks  # type: ignore[import]
-            system_tweaks.restore_msi_mode(msi_backup)
+            outcome = system_tweaks.restore_msi_mode(msi_backup)
+            require_confirmation("MSI", "devices", outcome)
             logger.info("restore_all: MSI Mode restored.")
         except Exception as exc:
-            logger.error("restore_all: MSI restore failed: %s", exc)
+            fail("MSI", "devices", exc)
 
     ndu_backup = entry.get("ndu_backup") or {}
     if ndu_backup:
         try:
             from core import system_tweaks  # type: ignore[import]
-            system_tweaks.restore_ndu_service(ndu_backup)
+            outcome = system_tweaks.restore_ndu_service(ndu_backup)
+            require_confirmation("NDU", "service", outcome)
             logger.info("restore_all: NDU service restored.")
         except Exception as exc:
-            logger.error("restore_all: NDU restore failed: %s", exc)
+            fail("NDU", "service", exc)
 
     throttling_backup = entry.get("throttling_backup") or {}
     if throttling_backup:
         try:
             from core import system_tweaks  # type: ignore[import]
-            system_tweaks.restore_network_throttling(throttling_backup)
+            outcome = system_tweaks.restore_network_throttling(throttling_backup)
+            require_confirmation("Throttling", "registry", outcome)
             logger.info("restore_all: Network throttling restored.")
         except Exception as exc:
-            logger.error("restore_all: Throttling restore failed: %s", exc)
+            fail("Throttling", "registry", exc)
 
     return result
 
 
-def restore_all(state: dict | None = None) -> None:
+def restore_all(state: dict | None = None) -> RestoreReport:
     """
     Walk backup_history newest → oldest and replay every recorded snapshot.
 
@@ -310,7 +378,8 @@ def restore_all(state: dict | None = None) -> None:
     entries is safe — resume is idempotent and missing services/pids are
     swallowed by the per-section restore code.
 
-    The persisted state file is cleared after the walk completes.
+    The persisted state file is cleared only after every step confirms
+    success.  A failed pass retains the complete journal for a safe retry.
     """
     if state is None:
         state = load_state()
@@ -318,14 +387,18 @@ def restore_all(state: dict | None = None) -> None:
     history = list(state.get("backup_history") or [])
     if not history:
         logger.info("restore_all: no backup_history; nothing to restore.")
-        clear()
-        return
+        if clear():
+            return RestoreReport()
+        failure = RestoreFailure("Journal", _STATE_FILE, "could not clear state file")
+        return RestoreReport((failure,), state_retained=True)
 
     logger.info("restore_all: beginning system restore over %d snapshot(s) …", len(history))
     wifi_restart_required = False
     wifi_driver_desc = None
+    failures: list[RestoreFailure] = []
     for entry in reversed(history):
         result = _restore_entry(entry)
+        failures.extend(result.get("failures") or [])
         if result.get("wifi_restart_required"):
             wifi_restart_required = True
             wifi_driver_desc = result.get("wifi_driver_desc") or wifi_driver_desc
@@ -337,15 +410,36 @@ def restore_all(state: dict | None = None) -> None:
             if restart.get("ok"):
                 logger.info("restore_all: Wi-Fi adapter restarted after restore.")
             else:
+                error = restart.get("error", "") or "adapter restart failed"
+                failures.append(RestoreFailure("Wi-Fi restart", wifi_driver_desc or "adapter", error))
                 logger.warning(
                     "restore_all: Wi-Fi adapter restart after restore failed: %s",
-                    restart.get("error", ""),
+                    error,
                 )
         except Exception as exc:
+            failures.append(RestoreFailure("Wi-Fi restart", wifi_driver_desc or "adapter", str(exc)))
             logger.error("restore_all: Wi-Fi adapter restart failed: %s", exc)
 
-    clear()
+    if failures:
+        retained = os.path.isfile(_STATE_FILE)
+        if not retained:
+            try:
+                save_state(state)
+                retained = True
+            except Exception as exc:
+                failures.append(RestoreFailure("Journal", _STATE_FILE, str(exc)))
+        logger.error(
+            "restore_all: incomplete (%d failure(s)); journal retained=%s.",
+            len(failures),
+            retained,
+        )
+        return RestoreReport(tuple(failures), retained, len(history))
+
+    if not clear():
+        failure = RestoreFailure("Journal", _STATE_FILE, "could not clear state file")
+        return RestoreReport((failure,), state_retained=True, attempted_entries=len(history))
     logger.info("restore_all: complete.")
+    return RestoreReport(attempted_entries=len(history))
 
 
 # ---------------------------------------------------------------------------
@@ -515,11 +609,11 @@ class StateGuard:
     def check_and_heal(self) -> bool:
         return check_and_heal()
 
-    def restore_all(self) -> None:
-        restore_all()
+    def restore_all(self) -> RestoreReport:
+        return restore_all()
 
-    def clear(self) -> None:
-        clear()
+    def clear(self) -> bool:
+        return clear()
 
     def get_state(self) -> dict:
         return get_state()
