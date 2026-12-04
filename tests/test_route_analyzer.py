@@ -1,8 +1,5 @@
 """
 Unit tests for core.route_analyzer pure functions.
-
-The QRunnable workers (_TraceRouteWorker, _DiscoverWorker) are intentionally
-out of scope here — they are integration concerns covered by the live route tab.
 """
 
 import subprocess

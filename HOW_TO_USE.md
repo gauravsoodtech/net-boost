@@ -1,142 +1,87 @@
 # How to Use NetBoost
 
-## Safe Default
+## The first time
 
-Stable Ping Guard is enabled by default for VALORANT and CS2. It is read-only:
+1. Run `NetBoost.exe`. Click **Yes** on the admin popup.
+2. Open **Settings** and tick **Start with Windows**. From now on NetBoost
+   starts in the tray when you sign in, with no popup.
+3. Open **Check** and press **Run check**. Fix anything shown in orange or red.
+4. If the check says **Wi-Fi settings can be better**, press **Fix Wi-Fi** now,
+   outside a match. Wi-Fi drops for about 10 seconds. You only need to do this
+   once. If a driver update puts the old values back, the check tells you.
 
-- Learns a relative latency baseline for each game session and monitored endpoint.
-- Reports state transitions for repeated spikes, probe-loss bursts, and endpoint availability.
-- Makes no DNS, Wi-Fi, registry, service, driver, QoS, process-priority, or power-plan changes.
-- Does not need Game Mode to be enabled.
+## Every time you play
 
-Guard observes network symptoms. It does not stabilize ping, lower ISP or server latency, or prove that a particular Windows setting caused a spike.
+1. Start Valorant. NetBoost sees it and runs the check by itself.
+2. If something needs fixing, a notification says what. Click it to open the
+   Check screen, and fix it before you queue.
+3. Play. NetBoost watches your ping quietly. There are no popups during a
+   match.
+4. Close Valorant. A **Match report ready** notification shows the result.
+   Click it to see the report in **Live**. Press **Open** for the full report.
 
-Manual optimizer tabs remain available, but they are separate from Guard and can change the PC.
+The report covers the whole time the game was open, so one report can hold
+several matches.
 
----
+## Reading the match report
 
-## Run NetBoost
+The last line of the report says where the problems came from:
 
-```powershell
-cd path\to\netboost
-python main.py
-```
+| The report says | What to do |
+|---|---|
+| No ping problems found | Nothing. The connection was stable. |
+| The connection was steady | Nothing. There were only a few ping spikes (at most about one every 3 minutes) and no lost packets. Every internet connection has those. |
+| Most problems happened past your router | Your Wi-Fi was fine. Your internet provider or the route to the game server caused it. Send the report to your provider, or try another time of day. |
+| Most problems happened on your Wi-Fi or router | Pause downloads on other devices, move closer to the router, use the 5 GHz network, or restart the router. |
+| Problems came from both | Fix the Wi-Fi side first, then play again and compare. |
+| Could not ping your router | NetBoost couldn't measure the router, so it can't tell where the problems came from. |
 
-The app currently requests administrator access because its manual optimizer tools need it. Stable Ping Guard still follows the read-only path.
+Each problem in the report has a time, a type (ping spike, packet loss or no
+replies) and where it happened.
 
-Closing the window hides NetBoost in the system tray. To exit fully, right-click the tray icon and choose **Quit NetBoost**.
+## The Live screen
 
----
+| Badge | Green | Orange | Red |
+|---|---|---|---|
+| Ping | up to 60 ms | up to 100 ms | over 100 ms |
+| Jitter | up to 10 ms | up to 25 ms | over 25 ms |
+| Loss (last 10 s) | 0% | up to 5% | over 5% |
+| Router | up to 10 ms | up to 30 ms | over 30 ms |
 
-## Recommended VALORANT / CS2 Workflow
+The router badge only works while a game is open.
 
-1. Open **Settings**.
-2. Leave **Stable Ping Guard - detect relative spikes/loss (no system changes)** enabled. This is the default.
-3. Leave **Game Mode** off if you want monitoring only.
-4. Launch VALORANT or CS2.
-5. NetBoost detects the process and starts Guard automatically.
-6. Wait while the Dashboard shows **Learning baseline**. Guard needs successful replies before judging changes relative to that session.
-7. Play normally and review Guard state or transition events in the Dashboard and Monitor tab.
-8. If you want route clues, open Route Analyzer and click **Trace Route** manually.
-9. When the game exits, Guard clears the session baseline and returns to waiting.
+The **Stable Ping Guard** line under the badges says what the guard sees: it
+first learns your normal ping, then says the ping is stable, spiking, losing
+packets, or getting no replies.
 
-No Apply action is needed for this workflow, and no optimizer settings are auto-applied.
+**Diagnose ping** is for when ping feels bad and you want to know why. It takes
+up to a minute and says which part is slow: your Wi-Fi, your internet line, or
+the route.
 
----
+## Ping target
 
-## Guard States
+NetBoost pings `1.1.1.1` (Cloudflare) by default. You can change it in
+**Settings**, but not while a game is open.
 
-| State | Meaning |
-|-------|---------|
-| **Waiting** | No supported game session is active, or Guard is disabled |
-| **Learning baseline** | Guard is collecting enough successful probes for this endpoint |
-| **Stable** | Recent probes remain within the learned session pattern |
-| **Degraded** | Guard entered a relative spike-burst or probe-loss state |
-| **Endpoint unavailable** | The monitored address stopped answering repeated ping probes |
-
-Endpoint unavailable does not prove that the game disconnected or lost gameplay packets. Some servers filter or deprioritize ICMP ping.
-
-Guard reports transitions only. An event appears when a condition starts, changes type, or clears; it does not repeat the same warning for every bad sample.
-
-If the monitored endpoint changes, Guard discards the old baseline and learns a new one. This prevents readings from two different hosts being compared as if they were one connection.
-
----
-
-## Dashboard and Monitor
-
-The Dashboard shows:
-
-- Detected game
-- Current ping endpoint
-- Ping, jitter, and probe-loss statistics
-- Stable Ping Guard state and baseline detail
-
-The Monitor tab shows the rolling graph and event history. Treat these values as ICMP monitoring data, not an exact copy of the latency reported inside VALORANT or CS2.
-
-Guard events contain metrics only. They do not recommend or apply DNS changes, Wi-Fi driver changes, LSO or interrupt-moderation changes, or service stops.
-
----
-
-## Route Analyzer
-
-Game detection can produce an endpoint candidate. A candidate may be a game, control, authentication, or telemetry endpoint, so NetBoost does not claim it is always the active match server.
-
-Traceroute never starts automatically:
-
-1. Open **Route Analyzer**.
-2. Review or enter the target IP.
-3. Click **Trace Route**.
-
-Displayed hop deltas and timeouts are diagnostic clues. Routers can filter or deprioritize traceroute probes, so one highlighted hop does not prove the location of a fault.
-
----
-
-## Game Mode and Profiles
-
-The built-in VALORANT Stable Ping, CS2 Stable Ping, and Gaming profiles are monitoring-focused. For VALORANT and CS2, the automatic stable-ping plan applies no Wi-Fi, TCP, DNS, service, FPS, or DSCP changes.
-
-Stable Ping Guard starts from supported-game detection when its Settings option is enabled. The Dashboard Game Mode toggle is not required for Guard.
-
-Do not enable **Auto-enable Game Mode on game detect** expecting lower ping. It does not turn Guard into an optimizer and does not make ISP or server routes faster.
-
----
-
-## Manual Tools
-
-These areas are outside Stable Ping Guard:
-
-| Area | Possible system effect |
-|------|------------------------|
-| **Wi-Fi** | Writes driver properties and may require an adapter restart or brief disconnect |
-| **Optimizer** | Can change TCP, DNS, services, and system settings |
-| **FPS Boost** | Can change power, affinity, timer, Windows, or GPU settings |
-| **Bandwidth** | Can change process priority or suspend a selected process |
-
-Use manual tools only when you understand the specific change. Test one change at a time, outside a competitive match, and keep a restore path. Results are hardware- and network-dependent; no manual toggle guarantees more stable ping.
-
----
-
-## What Guard Cannot Fix
-
-Stable Ping Guard cannot:
-
-- Shorten physical distance to a game server
-- Change ISP peering or upstream routing
-- Repair a congested or faulty router, modem, access point, or ISP link
-- Force a server to answer ICMP
-- Guarantee that game traffic follows the same behavior as ping probes
-- Stabilize a connection merely by remaining open
-
-Its job is narrower: learn what is normal for the current session, record meaningful changes, and avoid risky automatic fixes.
-
----
-
-## Tray Colors
+## The tray icon
 
 | Color | Meaning |
-|-------|---------|
-| Grey | Idle or no game detected |
-| Yellow | Game detected while Game Mode is off |
-| Green | Game Mode is active |
+|---|---|
+| Grey | No ping yet |
+| Green | Ping OK |
+| Red | No replies, or the guard sees ping problems |
 
-Green means Game Mode state, not proof that ping was optimized or improved.
+Right-click the icon for **Open NetBoost**, **Run check** and **Quit**.
+Closing the window only hides it.
+
+## Undo the Wi-Fi fix
+
+Open **Check** and press **Undo**. Your old Wi-Fi values come back, and Wi-Fi
+drops for about 10 seconds.
+
+## What NetBoost never does
+
+- It never touches the game process.
+- It never changes anything while a game is open.
+- The only change it makes is Fix Wi-Fi, only when you press it, and Undo
+  takes it back.

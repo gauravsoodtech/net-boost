@@ -760,13 +760,13 @@ QSplitter::handle:pressed {
 
 /* ── Scroll Area ────────────────────────────────────────────────────────── */
 
-QScrollArea {
-    background-color: #05050A;
-    border: none;
-}
-
+/* The Check page sits in a scroll area: the area, its viewport and the page
+   stay see-through so the tab pane color shows. */
+QScrollArea,
+QScrollArea > QWidget,
 QScrollArea > QWidget > QWidget {
-    background-color: #05050A;
+    background-color: transparent;
+    border: none;
 }
 
 /* ── List Widget ────────────────────────────────────────────────────────── */
@@ -956,18 +956,10 @@ QDockWidget::title {
     text-transform: uppercase;
 }
 
-/* ── Route Analyzer Tab ─────────────────────────────────────────────────── */
+/* ── Cards (ui/widgets/common.py card()) ────────────────────────────────── */
 
-QFrame#routeStatusFrame {
-    background-color: #16213e;
+QFrame#card {
+    background-color: #13131D;
     border: 1px solid #232332;
     border-radius: 12px;
-    padding: 6px 12px;
-}
-
-QFrame#routeSummaryFrame {
-    background-color: #0E0E14;
-    border: 1px solid #232332;
-    border-radius: 8px;
-    padding: 8px 14px;
 }

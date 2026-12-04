@@ -65,6 +65,10 @@ class PingGraph(pg.GraphicsLayoutWidget):
         self._configure_plot(self._plot_top, "Latency (ms)", show_x_labels=False)
         self._plot_top.setYRange(0, 200, padding=0.05)
 
+        # The legend must exist before plot(), or the named curves never join it.
+        legend = self._plot_top.addLegend(offset=(-10, 10))
+        _style_legend(legend)
+
         self._curve_ping = self._plot_top.plot(
             self._x, list(self._ping_data),
             pen=_mk_pen(_PING_CLR, 2),
@@ -76,15 +80,11 @@ class PingGraph(pg.GraphicsLayoutWidget):
             name="Jitter",
         )
 
-        # Legend (top-right corner)
-        legend = self._plot_top.addLegend(offset=(-10, 10))
-        legend.setParentItem(self._plot_top.graphicsItem())
-        _style_legend(legend)
-
         # ── Bottom plot: loss ──────────────────────────────────────────────
         self._plot_bot: pg.PlotItem = self.addPlot(row=1, col=0)
         self._configure_plot(self._plot_bot, "Loss %", show_x_labels=True)
         self._plot_bot.setYRange(0, 100, padding=0)
+        self._plot_bot.getAxis("left").setTicks([[(0, "0"), (50, "50"), (100, "100")]])  # room for 3 labels only
         self._plot_bot.setXLink(self._plot_top)
 
         loss_color = QColor(_LOSS_CLR).darker(120)
@@ -116,8 +116,9 @@ class PingGraph(pg.GraphicsLayoutWidget):
             ax.setPen(_mk_pen(_GRID))
             ax.setTextPen(_mk_pen(_TEXT_CLR))
 
-        # Y label
+        # Y label. A fixed axis width keeps the two stacked plots' time grids lined up.
         plot.setLabel("left", y_label, color=_AXIS_CLR)
+        plot.getAxis("left").setWidth(56)
 
         # X label (only bottom plot)
         if show_x_labels:
@@ -141,25 +142,15 @@ class PingGraph(pg.GraphicsLayoutWidget):
         self._loss_data.append(max(0.0, min(100.0, loss_pct)))
         self._refresh()
 
-    def clear(self) -> None:
-        """Reset all data to zero."""
+    def reset(self) -> None:
+        """Reset all data to zero.
+
+        Not named clear(): GraphicsLayoutWidget puts its own clear() on each
+        instance, and that one removes every plot.
+        """
         for buf in (self._ping_data, self._jitter_data, self._loss_data):
             for i in range(len(buf)):
                 buf[i] = 0.0
-        self._refresh()
-
-    def set_window_seconds(self, n: int) -> None:
-        """Change the rolling window width (seconds).  Clears existing data."""
-        if n < 1:
-            raise ValueError("window_seconds must be >= 1")
-        self._window_seconds = n
-        self._max_points = n * 2
-        self._ping_data   = deque([0.0] * self._max_points, maxlen=self._max_points)
-        self._jitter_data = deque([0.0] * self._max_points, maxlen=self._max_points)
-        self._loss_data   = deque([0.0] * self._max_points, maxlen=self._max_points)
-        self._x = self._make_x()
-        for plot in (self._plot_top, self._plot_bot):
-            plot.setXRange(-self._window_seconds, 0, padding=0)
         self._refresh()
 
     # --------------------------------------------------------- Internals ------

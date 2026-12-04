@@ -10,14 +10,14 @@ def test_missing_runtime_dependencies_reports_requirement_names():
 
     def fake_find_spec(module_name):
         seen_modules.append(module_name)
-        if module_name in {"psutil", "win32api"}:
+        if module_name in {"psutil", "pyqtgraph"}:
             return None
         return object()
 
     missing = main.missing_runtime_dependencies(fake_find_spec)
 
-    assert missing == ["psutil", "pywin32"]
-    assert seen_modules == ["PyQt5", "pyqtgraph", "psutil", "win32api"]
+    assert missing == ["PyQtGraph", "psutil"]
+    assert seen_modules == ["PyQt5", "pyqtgraph", "psutil"]
 
 
 def test_missing_dependency_message_points_to_requirements_install():

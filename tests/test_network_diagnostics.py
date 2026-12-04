@@ -239,8 +239,8 @@ def test_verdict_router_self_ping_ignored_when_edge_is_clean():
 
 def test_verdict_blames_isp_when_edge_is_bad_but_gateway_fine():
     v = nd.build_verdict(_ping(3), _ping(120), _ping(210), [])
-    assert "isp" in v.lower()
-    assert "first mile" in v.lower()
+    assert "isp line" in v.lower()
+    assert "router is fine" in v.lower()
 
 
 def test_verdict_no_internet_when_edge_unreachable():
@@ -266,7 +266,49 @@ def test_verdict_blames_server_path_with_bottleneck():
 def test_verdict_when_server_not_found():
     v = nd.build_verdict(_ping(3), _ping(20), None, [])
     assert "couldn't measure the game server" in v.lower()
-    assert "manually" in v.lower()
+    assert "valorant hide it" in v.lower()
+
+
+def test_verdicts_use_no_long_dashes():
+    cases = [
+        (_ping(40, jitter=30), _ping(85, jitter=40), _ping(210), []),
+        (_ping(3), _ping(120), _ping(210), []),
+        (_ping(3), _ping(0, reachable=False), None, []),
+        (_ping(0, reachable=False), _ping(0, reachable=False), None, []),
+        (_ping(3), _ping(20), _ping(210), [_hop(1, 3), _hop(2, 200, bottleneck=True)]),
+        (_ping(3), _ping(20), None, []),
+        (_ping(3), _ping(18), _ping(30), []),
+    ]
+    for case in cases:
+        v = nd.build_verdict(*case)
+        assert "—" not in v and "–" not in v and "--" not in v
+
+
+def test_diagnose_runs_every_leg_and_reports_progress(monkeypatch):
+    calls = []
+    monkeypatch.setattr(nd, "get_default_gateway", lambda: "192.168.1.254")
+    monkeypatch.setattr(nd, "ping_target", lambda host: calls.append(host) or _ping(10))
+    monkeypatch.setattr(nd, "find_active_server_ip", lambda pid: "203.0.113.5")
+    monkeypatch.setattr(nd.route_analyzer, "trace_route", lambda ip: [_hop(1, 3)])
+    steps = []
+    result = nd.diagnose(pid=42, progress=steps.append)
+    assert calls == ["192.168.1.254", nd.EDGE_HOST, "203.0.113.5"]
+    assert result["server_ip"] == "203.0.113.5"
+    assert result["hops"] == [_hop(1, 3)]
+    assert result["verdict"]
+    assert len(steps) == 5
+
+
+def test_diagnose_skips_server_legs_when_not_found(monkeypatch):
+    monkeypatch.setattr(nd, "get_default_gateway", lambda: None)
+    monkeypatch.setattr(nd, "ping_target", lambda host: _ping(10))
+    monkeypatch.setattr(nd, "find_active_server_ip", lambda pid: None)
+    monkeypatch.setattr(nd.route_analyzer, "trace_route",
+                        lambda ip: (_ for _ in ()).throw(AssertionError("no trace")))
+    result = nd.diagnose()
+    assert result["gateway"] is None and result["server"] is None
+    assert result["hops"] == []
+    assert "couldn't measure the game server" in result["verdict"].lower()
 
 
 def test_verdict_when_everything_healthy_mentions_bufferbloat():
