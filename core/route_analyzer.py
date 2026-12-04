@@ -1,11 +1,7 @@
 """
 core/route_analyzer.py
-Route analyzer — discovers the game server IP from live process connections
-and traces the hop-by-hop route using Windows tracert.
-
-No Qt imports in the pure functions.  The _TraceRouteWorker and _DiscoverWorker
-QRunnables live at the bottom of this module so they can be imported by the UI
-without pulling Qt into core unit tests (tests mock subprocess and psutil).
+Route analyzer: finds a game server IP from live process connections and
+traces the hop-by-hop route with Windows tracert. Used by network_diagnostics.
 """
 
 import ipaddress
@@ -13,6 +9,8 @@ import logging
 import re
 import subprocess
 from typing import List, Optional
+
+from core.winshell import CREATE_NO_WINDOW
 
 logger = logging.getLogger(__name__)
 
@@ -180,10 +178,7 @@ def discover_game_server(pid: int) -> Optional[str]:
 
 
 def trace_route(ip: str, max_hops: int = 30, timeout_ms: int = 2000) -> List[dict]:
-    """
-    Blocking synchronous tracert call — intended for tests or CLI use only.
-    UI uses _TraceRouteWorker (streaming) instead.
-    """
+    """Blocking tracert call. Run it off the Qt thread (Diagnose runs it in a Task)."""
     cmd = ["tracert", "-d", "-h", str(max_hops), "-w", str(timeout_ms), ip]
     logger.info("route_analyzer.trace_route: %s", " ".join(cmd))
     hops: List[dict] = []
@@ -197,6 +192,7 @@ def trace_route(ip: str, max_hops: int = 30, timeout_ms: int = 2000) -> List[dic
             encoding="utf-8",
             errors="replace",
             timeout=max_hops * (timeout_ms / 1000.0) * 3 + 10,
+            creationflags=CREATE_NO_WINDOW,
         )
         for line in result.stdout.splitlines():
             hop = _parse_tracert_line(line)
@@ -208,120 +204,3 @@ def trace_route(ip: str, max_hops: int = 30, timeout_ms: int = 2000) -> List[dic
         logger.error("route_analyzer.trace_route: %s", exc)
 
     return mark_bottlenecks(hops)
-
-
-# ── QRunnable workers (Qt dependency — imported lazily in run()) ──────────────
-
-from PyQt5.QtCore import QRunnable, QObject, pyqtSignal  # noqa: E402
-
-
-class _DiscoverWorkerSignals(QObject):
-    found     = pyqtSignal(str)   # public IP string
-    not_found = pyqtSignal()
-
-
-class _DiscoverWorker(QRunnable):
-    """
-    Lightweight QRunnable that calls discover_game_server(pid) off the Qt thread
-    and emits either found(ip) or not_found().
-    """
-
-    def __init__(self, signals: "_DiscoverWorkerSignals", pid: int):
-        super().__init__()
-        self.signals = signals
-        self.pid     = pid
-        self.setAutoDelete(True)
-
-    def run(self) -> None:
-        ip = discover_game_server(self.pid)
-        if ip:
-            self.signals.found.emit(ip)
-        else:
-            self.signals.not_found.emit()
-
-
-class _TraceWorkerSignals(QObject):
-    hop_found = pyqtSignal(dict)   # emitted per parsed hop while tracert runs
-    finished  = pyqtSignal(list)   # complete annotated hop list
-    error     = pyqtSignal(str)    # human-readable error string
-
-
-class _TraceRouteWorker(QRunnable):
-    """
-    Streams ``tracert -d`` output line-by-line and emits hop_found for each
-    parsed hop so the UI table populates live.  Emits finished with the full
-    bottleneck-annotated list when done.
-
-    Call cancel() to terminate the tracert subprocess mid-run.
-    """
-
-    def __init__(
-        self,
-        signals: "_TraceWorkerSignals",
-        ip: str,
-        max_hops: int = 30,
-        timeout_ms: int = 2000,
-        threshold_ms: int = 15,
-    ):
-        super().__init__()
-        self.signals       = signals
-        self.ip            = ip
-        self.max_hops      = max_hops
-        self.timeout_ms    = timeout_ms
-        self.threshold_ms  = threshold_ms
-        self._proc: Optional[subprocess.Popen] = None
-        self._cancelled    = False
-        self.setAutoDelete(True)
-
-    def cancel(self) -> None:
-        """Terminate the subprocess.  finished signal will NOT be emitted."""
-        self._cancelled = True
-        if self._proc is not None:
-            try:
-                self._proc.terminate()
-            except Exception:
-                pass
-
-    def run(self) -> None:
-        cmd = [
-            "tracert", "-d",
-            "-h", str(self.max_hops),
-            "-w", str(self.timeout_ms),
-            self.ip,
-        ]
-        hops: List[dict] = []
-
-        try:
-            self._proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-            )
-            for raw_line in iter(self._proc.stdout.readline, ""):
-                if self._cancelled:
-                    break
-                hop = _parse_tracert_line(raw_line)
-                if hop:
-                    hops.append(hop)
-                    self.signals.hop_found.emit(dict(hop))
-
-            self._proc.wait()
-
-        except FileNotFoundError:
-            self.signals.error.emit(
-                "tracert not found — ensure Windows PATH includes System32."
-            )
-            return
-        except Exception as exc:
-            logger.error("_TraceRouteWorker: %s", exc)
-            self.signals.error.emit(str(exc))
-            return
-
-        if self._cancelled:
-            return
-
-        mark_bottlenecks(hops, self.threshold_ms)
-        self.signals.finished.emit(hops)

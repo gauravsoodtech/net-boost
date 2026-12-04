@@ -20,6 +20,8 @@ from typing import Tuple
 
 from PyQt5.QtCore import QThread, pyqtSignal
 
+from core.winshell import CREATE_NO_WINDOW
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -235,6 +237,9 @@ class PingMonitor(QThread):
                 capture_output=True,
                 text=True,
                 timeout=5,
+                # No console window: without this, the built .exe flashes one
+                # per ping and can pull focus out of a fullscreen game.
+                creationflags=CREATE_NO_WINDOW,
             )
         except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
             logger.warning("ping.exe subprocess failed: %s", exc)

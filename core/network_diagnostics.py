@@ -1,18 +1,15 @@
 """
 core/network_diagnostics.py
-Honest, leg-by-leg network diagnostic for NetBoost.
+Leg-by-leg ping diagnostic. It measures each part of the path on its own:
 
-NetBoost's Wi-Fi registry tweaks cannot fix latency that is added *on the path
-to the game server* — only latency on the local Wi-Fi link.  This module
-measures each leg of the path separately:
+    you -> router (gateway) -> internet edge (1.1.1.1) -> game server
 
-    you ── router (gateway) ── ISP edge (1.1.1.1) ── game server
+and says in plain English where the delay comes from, and whether anything
+on this PC can help. Nothing on a PC can fix delay on the route to the game
+server, and the verdict says so.
 
-and produces a plain-English verdict telling the user where the latency comes
-from and whether any local action (or NetBoost itself) can help.
-
-Pure logic only — no Qt.  All system access goes through ``subprocess`` /
-``route_analyzer`` so the whole module is unit-testable with mocks.
+Pure logic, no Qt. All system access goes through ``subprocess`` /
+``route_analyzer`` so the module is unit-testable with mocks.
 """
 
 from __future__ import annotations
@@ -25,6 +22,7 @@ from statistics import stdev
 from typing import List, Optional
 
 from core import route_analyzer
+from core.winshell import CREATE_NO_WINDOW
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +114,7 @@ def ping_target(host: str, count: int = 10, timeout_ms: int = 2000) -> dict:
             encoding="utf-8",
             errors="replace",
             timeout=count * (timeout_ms / 1000.0) + 10,
+            creationflags=CREATE_NO_WINDOW,
         )
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as exc:
         logger.warning("network_diagnostics: ping %s failed: %s", host, exc)
@@ -183,6 +182,7 @@ def get_default_gateway() -> Optional[str]:
             encoding="utf-8",
             errors="replace",
             timeout=10,
+            creationflags=CREATE_NO_WINDOW,
         )
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as exc:
         logger.warning("network_diagnostics: route print failed: %s", exc)
@@ -257,6 +257,7 @@ def find_active_server_ip(pid: Optional[int] = None) -> Optional[str]:
             encoding="utf-8",
             errors="replace",
             timeout=10,
+            creationflags=CREATE_NO_WINDOW,
         )
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as exc:
         logger.warning("network_diagnostics: netstat failed: %s", exc)
@@ -346,72 +347,95 @@ def build_verdict(
     if not edge_ok:
         if gw_ok:
             return (
-                "Your router answers but the internet (1.1.1.1) is unreachable. "
-                "That's your modem/ISP being down or a DNS/outage issue -- not "
-                "your PC or NetBoost."
+                "Your router answers, but the internet (1.1.1.1) is unreachable. "
+                "Your internet line or ISP is down. It is not your PC."
             )
         return (
-            "No connectivity -- couldn't reach your router or the internet. "
-            "Check that Wi-Fi is actually connected."
+            "No connectivity. NetBoost could not reach your router or the "
+            "internet. Check that Wi-Fi is connected."
         )
 
-    # --- The link out to the internet is unstable (a real local problem) ---
+    # --- The link out to the internet is unstable ---
     if edge_bad:
         if gw_clean:
             return (
-                f"The hop from your router out to the internet is unstable "
-                f"(1.1.1.1 = {_leg_label(edge_res)}) while the router itself is "
-                f"fine ({_leg_label(gateway_res)}). That points at your ISP's "
-                f"first mile / line, not your PC or NetBoost. Restart the router "
-                f"and raise it with your ISP if it persists."
+                f"Your router is fine ({_leg_label(gateway_res)}), but the internet "
+                f"is unstable (1.1.1.1: {_leg_label(edge_res)}). The problem is your "
+                f"ISP line. Restart the router. If it keeps happening, tell your ISP."
             )
         return (
-            f"Your connection to the internet is unstable -- ping to 1.1.1.1 is "
-            f"{_leg_label(edge_res)}, and it crosses your Wi-Fi link. This is "
-            f"your local Wi-Fi: move closer to the router, cut 2.4GHz congestion "
-            f"(microwave / neighbours / Bluetooth), or try 5GHz. This is the one "
-            f"part NetBoost's Wi-Fi tab can sometimes help with."
+            f"Your connection is unstable (1.1.1.1: {_leg_label(edge_res)}) and "
+            f"your router answers slowly too. The problem is your Wi-Fi. Move "
+            f"closer to the router, use the 5 GHz network, or pause downloads on "
+            f"other devices."
         )
 
     # --- Local legs are healthy (edge is clean). The router's own ping may read
     #     high here; that's normal ICMP deprioritization, not a fault, because
     #     the clean edge proves the link itself is fine. ---
-    healthy = (
-        f"Your Wi-Fi link and internet connection are healthy "
-        f"(1.1.1.1 = {_leg_label(edge_res)})"
-    )
+    healthy = f"Your Wi-Fi and internet are fine (1.1.1.1: {_leg_label(edge_res)})."
     bottleneck = _bottleneck_summary(hops)
 
     if server_bad or bottleneck:
-        head = healthy + "."
+        text = healthy
         if server_ok:
-            head += f" The game server is {_leg_label(server_res)}."
-        where = (
-            f" The latency is added at {bottleneck}."
+            text += f" The game server is {_leg_label(server_res)}."
+        text += (
+            f" The delay is added at {bottleneck}."
             if bottleneck
-            else " The latency is on the route to the server."
+            else " The delay is on the route to the server."
         )
         return (
-            head + where + " This is the path to the game server -- NOT "
-            "something NetBoost or any local setting can fix. Pick a closer "
-            "in-game server region if you can; if the region is already correct, "
-            "it's a distant server or an ISP routing/peering issue."
+            text + " This is the path to the game server. NetBoost cannot fix it, "
+            "and no PC setting can. Pick a closer server region if the game lets "
+            "you. If the region is right, it is your ISP's route to that server."
         )
 
     if not server_ok:
         return (
-            healthy + ". Couldn't measure the game server (its address wasn't "
-            "found -- common for Vanguard-protected games that hide their UDP "
-            "connections). Enter the server IP manually and run again. If 1.1.1.1 "
-            "is fine but the game isn't, the lag is the route to the server, "
-            "which NetBoost cannot tune."
+            healthy + " Couldn't measure the game server: its address was not "
+            "found. Games like Valorant hide it. If the game still lags while this "
+            "looks fine, the problem is the route to the server, and no PC setting "
+            "can fix that."
         )
 
     # --- Everything measured fine ---
     return (
-        healthy
-        + (f", server {_leg_label(server_res)}" if server_ok else "")
-        + ". If the game still spikes it's likely brief bufferbloat from "
-        "background apps (big downloads / updates) saturating the link -- close "
-        "them during play. A Wi-Fi registry tweak won't fix that."
+        f"Everything looks fine (1.1.1.1: {_leg_label(edge_res)}, server: "
+        f"{_leg_label(server_res)}). If the game still spikes, a big download is "
+        "probably filling your connection (bufferbloat). Pause downloads and "
+        "updates while you play."
     )
+
+
+def diagnose(pid: int = 0, progress=lambda message: None) -> dict:
+    """Measure every leg, then build the verdict.
+
+    Blocking (about 20 to 60 seconds): run it on a worker thread, never on the
+    Qt main thread. *progress* is called with a short status line per step.
+    """
+    progress("Pinging your router...")
+    gateway_ip = get_default_gateway()
+    gateway = ping_target(gateway_ip) if gateway_ip else None
+
+    progress(f"Pinging the internet ({EDGE_HOST})...")
+    edge = ping_target(EDGE_HOST)
+
+    progress("Looking for the game server...")
+    server_ip = find_active_server_ip(pid or None)
+    server, hops = None, []
+    if server_ip:
+        progress(f"Pinging the game server ({server_ip})...")
+        server = ping_target(server_ip)
+        progress(f"Tracing the route to {server_ip}...")
+        hops = route_analyzer.trace_route(server_ip)
+
+    return {
+        "gateway": gateway,
+        "gateway_ip": gateway_ip,
+        "edge": edge,
+        "server": server,
+        "server_ip": server_ip,
+        "hops": hops,
+        "verdict": build_verdict(gateway, edge, server, hops),
+    }

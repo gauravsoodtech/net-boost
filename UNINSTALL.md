@@ -1,80 +1,56 @@
-# Uninstall Guide — NetBoost
+# Uninstall NetBoost
 
-Follow these steps in order to completely remove NetBoost from your system.
+Do these steps in order.
 
----
+## 1. Undo the Wi-Fi fix (optional)
 
-## Step 1 — Quit NetBoost properly (IMPORTANT)
+If you used **Fix Wi-Fi** and want your old Wi-Fi values back, open **Check**
+and press **Undo** first. The new values are safe to keep if you prefer them.
 
-Before deleting anything, close NetBoost via the system tray:
+Undo needs the Wi-Fi backup from step 5, so do this before you delete it.
 
-1. Find the NetBoost icon in the taskbar (bottom-right)
-2. Right-click it → **Quit NetBoost**
+## 2. Turn off Start with Windows
 
-> **Why this matters:** Quitting via the tray triggers automatic restoration of all original settings (Wi-Fi power saving, TCP registry, DNS, services). If you skip this and just delete the folder, your system settings stay modified until you reboot.
+Open **Settings** and untick **Start with Windows**.
 
----
+Or run this in an admin PowerShell:
 
-## Step 2 — Delete the app folder
-
-Delete the entire project folder:
-
-```
-path\to\netboost\
+```powershell
+schtasks /Delete /TN NetBoost /F
 ```
 
----
+## 3. Quit NetBoost
 
-## Step 3 — Delete app data
+Right-click the NetBoost icon in the tray, then click **Quit**.
 
-NetBoost stores profiles, logs, and state here:
+## 4. Delete the app
 
-```
-%APPDATA%\NetBoost\
-```
+Delete `NetBoost.exe`, or the `netboost` folder if you run it from source.
 
-To get there quickly: Press `Win + R` → paste `%APPDATA%\NetBoost` → hit Enter → delete the folder.
+## 5. Delete its data
 
----
+Press `Win + R`, paste `%APPDATA%\NetBoost`, press Enter, and delete the
+folder. It holds:
 
-## Step 4 — Remove from startup (if enabled)
+- `settings.json`: your ping target
+- `wifi_backup.json`: your Wi-Fi values from before Fix Wi-Fi (only there
+  until you press Undo)
+- `reports\`: match reports
+- `logs\`: the app log
 
-If you turned on "Start with Windows" in Settings:
+Files left by NetBoost 2, such as `profiles\` and `active_profile.txt`, can go
+too.
 
-1. Press `Win + R` → type `shell:startup` → hit Enter
-2. Delete any NetBoost shortcut in that folder
+## 6. Python packages (optional)
 
----
+If you installed them only for NetBoost:
 
-## Step 5 — Delete the .exe (if you built one)
-
-If you packaged NetBoost into a standalone executable:
-
-```
-path\to\netboost\dist\NetBoost.exe
-```
-
----
-
-## Step 6 — Uninstall Python packages (optional)
-
-If you installed the dependencies only for NetBoost and don't need them elsewhere:
-
-```bash
-pip uninstall PyQt5 PyQtGraph psutil pywin32 pyinstaller -y
+```powershell
+pip uninstall PyQt5 PyQtGraph psutil pyinstaller -y
 ```
 
----
+## Check that it is gone
 
-## Verification — confirm settings are restored
-
-After uninstalling, you can verify Windows is back to normal:
-
-| Setting | How to check |
-|---------|-------------|
-| DNS restored | Run `ipconfig /all` in cmd — should show your router IP or ISP DNS, not 1.1.1.1 |
-| TCP tweaks removed | Open `regedit` → `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\` — `TcpAckFrequency` and `TCPNoDelay` should be gone |
-| Power plan restored | Run `powercfg /getactivescheme` in cmd — should show your original plan |
-| Windows Update running | Open `services.msc` → `Windows Update` should show **Running** |
-
-If anything looks off after uninstalling, a simple **reboot** will reset all in-memory settings back to Windows defaults.
+- `schtasks /Query /TN NetBoost` says it cannot find the task.
+- Device Manager > Network adapters > your Intel Wi-Fi > Advanced shows
+  **Roaming Aggressiveness** and **MIMO Power Save** at the values you want.
